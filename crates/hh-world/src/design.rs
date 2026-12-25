@@ -113,14 +113,15 @@ pub fn ordinary_spec(rng: &mut Rng) -> VehicleSpec {
     }
 }
 
-/// The usual places: lidar on the roof, radar in the nose, wheel sensors on the rear axle,
+/// The usual places: lidar on a rack above the roof (high enough for the tilted rings to clear
+/// the roof edge), radar in the nose, wheel sensors on the rear axle,
 /// a motion sensor somewhere under the floor, microphones on the roof. `odd` is how far from
 /// tidy the mounting is, from 0 (carefully aligned) to 1 (stuck on wherever).
 pub fn usual_sensors(spec: &VehicleSpec, rng: &mut Rng, odd: f64) -> Vec<SensorSpec> {
     let front = spec.wheelbase + spec.front_overhang();
     let mut out = Vec::new();
     out.push(lidar4(Mount {
-        pos: [spec.wheelbase * rng.range(0.35, 0.6), rng.gauss(0.0, 0.05 + 0.25 * odd), spec.height + rng.range(0.05, 0.2)],
+        pos: [spec.wheelbase * rng.range(0.35, 0.6), rng.gauss(0.0, 0.05 + 0.25 * odd), spec.height + rng.range(0.25, 0.45)],
         yaw: rng.gauss(0.0, 0.03 + 1.2 * odd),
         pitch: rng.gauss(0.0, 0.006 + 0.03 * odd),
         roll: rng.gauss(0.0, 0.006 + 0.03 * odd),

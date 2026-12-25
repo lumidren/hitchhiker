@@ -342,3 +342,105 @@ impl World {
         self.town.progress(self.vehicle.rear_axle())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::design::ordinary;
+    use crate::gen_dev::{town, DevOpts};
+    use hh_link::{Sample, StreamType};
+
+    fn world(seed: u64) -> World {
+        let t = Arc::new(town(seed, DevOpts { parked: 0.4 }));
+        let mut rng = Rng::new(seed);
+        World::new(t, ordinary(&mut rng), seed, WorldOpts { cars: 10, pushy: 0.0 })
+    }
+
+    #[test]
+    fn frames_match_what_is_told() {
+        let mut w = world(1);
+        let told = w.told(true);
+        for _ in 0..4 {
+            let f = w.step(&Command::REST, true);
+            assert_eq!(f.samples.len(), told.streams.len());
+            for (s, st) in f.samples.iter().zip(told.streams.iter()) {
+                match (s, &st.ty) {
+                    (Sample::None, _) => {}
+                    (Sample::Lidar(r), StreamType::Lidar { n_az, rings, .. }) => assert_eq!(r.len(), *n_az as usize * rings.len()),
+                    (Sample::Radar(_), StreamType::Radar { .. }) => {}
+                    (Sample::Wheel(n), StreamType::Wheel) => assert_eq!(*n, 0),
+                    (Sample::Motion { accel, .. }, StreamType::Motion) => {
+                        let g = (accel[0] * accel[0] + accel[1] * accel[1] + accel[2] * accel[2]).sqrt();
+                        assert!((g - 9.81).abs() < 0.4, "a resting motion sensor feels gravity, got {g}");
+                    }
+                    (Sample::Sound(p), StreamType::Sound { bins, bands, .. }) => assert_eq!(p.len(), *bins as usize * *bands as usize),
+                    other => panic!("sample does not match its stream: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_lidar_sees_the_ground_where_geometry_says() {
+        let mut w = world(2);
+        let (idx, mount) = w.design.sensors.iter().enumerate().find_map(|(i, s)| matches!(s.kind, SensorKind::Lidar { .. }).then_some((i, s.mount))).unwrap();
+        let mut scan = None;
+        for _ in 0..4 {
+            if let Sample::Lidar(r) = &w.step(&Command::REST, true).samples[idx] {
+                scan = Some(r.clone());
+            }
+        }
+        let scan = scan.unwrap();
+        // Third ring, tilted 0.14 rad down: on flat ground it lands at height / sin(tilt), give or take
+        // the mount's own small tilt. Look sideways, where the body is not in the way.
+        let expect = mount.pos[2] / 0.14f64.sin();
+        let mut near = 0;
+        for i in 0..240 {
+            let r = scan[2 * 240 + i] as f64;
+            if r > 0.0 && (r / expect - 1.0).abs() < 0.25 {
+                near += 1;
+            }
+        }
+        assert!(near > 60, "only {near} beams of the ground ring land near {expect:.1} m");
+    }
+
+    #[test]
+    fn same_seed_same_frames() {
+        let mut a = world(3);
+        let mut b = world(3);
+        let cmd = Command { u: [0.1, -0.2, 0.05] };
+        for _ in 0..40 {
+            assert_eq!(a.step(&cmd, true), b.step(&cmd, true));
+        }
+    }
+
+    #[test]
+    fn driving_into_a_wall_is_a_contact() {
+        let mut w = world(4);
+        let d = w.design.spec.chan;
+        let mut u = [0.0f32; 3];
+        u[d.channel_of(crate::vehicle::Role::Drive)] = d.sign[d.channel_of(crate::vehicle::Role::Drive)] as f32;
+        for _ in 0..600 {
+            w.step(&Command { u }, false);
+            if w.contact.is_some() {
+                break;
+            }
+        }
+        let c = w.contact.expect("full throttle in a walled yard ends at a wall");
+        assert_eq!(c.zone, Zone::Front);
+        assert!(c.ego_speed > 2.0);
+    }
+
+    #[test]
+    fn a_tick_is_cheap() {
+        let mut w = world(5);
+        let start = std::time::Instant::now();
+        let n = 400;
+        for _ in 0..n {
+            w.step(&Command::REST, true);
+        }
+        let per = start.elapsed().as_secs_f64() / n as f64;
+        eprintln!("world tick with sensors: {:.0} microseconds", per * 1e6);
+        assert!(per < 0.02, "a tick takes {per} s");
+    }
+}
