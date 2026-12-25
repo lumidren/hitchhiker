@@ -382,6 +382,8 @@ pub struct Contact {
     curve_tries: [u32; 2],
     runs_tried: u32,
     turned_for: Option<usize>,
+    confirmed: bool,
+    confirm_level: f32,
     pub distance_at_ready: f32,
 }
 
@@ -406,6 +408,8 @@ impl Contact {
             curve_tries: [0; 2],
             runs_tried: 0,
             turned_for: None,
+            confirmed: false,
+            confirm_level: 0.0,
             distance_at_ready: 0.0,
         }
     }
@@ -1169,6 +1173,8 @@ impl Contact {
             return self.finish(c);
         }
         let (vt, ld, lb) = BRAKE_PLAN[r.run];
+        // After a lock-up the last run is repeated one level down.
+        let lb = if self.confirmed { self.confirm_level } else { lb };
         let vt = vt.min(c.told.speed_limit * 0.95).min(c.safety.ceiling * 0.85);
         let a_est = c.k.accel.curve(true).at(ld).max(0.4);
         let d_est = c.k.decel.curve(false).at(lb).max(c.k.decel_proven * 0.5).max(0.8);
@@ -1286,13 +1292,22 @@ impl Contact {
                     let extra = (r.coast.mean() - k.coast).max(0.0);
                     k.drag = 0.5 * k.drag + 0.5 * (extra / (r.v0 * r.v0)).clamp(0.0, 0.02);
                 }
-                if r.locked >= 3 && k.lock_at.is_none() {
+                if r.locked >= 3 && k.lock_at.is_none() && !self.confirmed {
                     k.lock_at = Some((lb - 0.15).max(0.3));
                     self.note(c.tick, step, format!("At {:.0} % brake the wheels stopped turning before the car did. I will stay below that.", lb * 100.0));
                 }
                 self.note(c.tick, step, format!("Braked from {:.1} m/s at {:.0} %: {:.1} m/s², {:.1} m to stop.", r.v0, lb * 100.0, top, o.dist - r.dist0));
-                // With locked wheels there is nothing to learn from pushing harder.
-                let next = if c.k.lock_at.is_some() { BRAKE_PLAN.len() } else { r.run + 1 };
+                // With locked wheels there is nothing to learn from pushing harder. One more stop at
+                // the strongest level that does not lock, so that it has been shown twice.
+                let next = match c.k.lock_at {
+                    Some(_) if !self.confirmed => {
+                        self.confirmed = true;
+                        self.confirm_level = (lb - 0.15).max(0.3);
+                        r.run
+                    }
+                    Some(_) => BRAKE_PLAN.len(),
+                    None => r.run + 1,
+                };
                 if next >= BRAKE_PLAN.len() {
                     return self.finish(c);
                 }
@@ -1377,7 +1392,7 @@ mod tests {
     use super::*;
 
     fn e(x: f32, y: f32, c: Class) -> Echo {
-        Echo { p: v2(x, y), h: 1.0, class: c, beam: 0 }
+        Echo { p: v2(x, y), h: 1.0, class: c, beam: 0, src: 0 }
     }
 
     #[test]
