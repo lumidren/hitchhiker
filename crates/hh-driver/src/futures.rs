@@ -11,7 +11,7 @@
 //! The engine counts its own arithmetic and stops expanding when a fixed budget is spent.
 //! `docs/budget.md` says where the budget comes from.
 
-use crate::grid::Grid;
+use crate::grid::{Grid, Near};
 use crate::math::*;
 use crate::route::Route;
 
@@ -194,6 +194,8 @@ pub struct Want<'a> {
     /// Acceleration acting right now.
     pub a_now: f32,
     pub grid: &'a Grid,
+    /// Exact points close by, for creeping past things.
+    pub near: &'a Near,
     pub movers: &'a [Mover],
     pub ghosts: &'a [Ghost],
     pub lim: Limits,
@@ -303,7 +305,7 @@ const CORNER: f32 = 0.3;
 /// from the kinematic centre forwards is checked: what is behind it follows through space the
 /// front has already passed. And the car is where it is: if it is already closer to something than
 /// it should be, a path is not thrown out for starting there, only for getting closer still.
-fn check_static(p: &mut Path, grid: &Grid, body: &Outline, ops: &mut Ops) {
+fn check_static(p: &mut Path, grid: &Grid, near: Option<&Near>, body: &Outline, ops: &mut Ops) {
     let hard_thing = body.half + CORNER;
     let hard_kerb = body.wheel + CORNER;
     let r = body.half + 0.2;
@@ -332,8 +334,22 @@ fn check_static(p: &mut Path, grid: &Grid, body: &Outline, ops: &mut Ops) {
         let (any, thing) = room(i);
         ops.spend(k as u32 * 30 + 24);
         if any < need_kerb || thing < need_thing {
-            p.free = i;
-            break;
+            // The squares say no. Going slowly, close by, ask the points themselves.
+            let fits = match near {
+                Some(n) if (i as f32) * DS < 7.0 && ops.can(n.len() as u32 * 16) => {
+                    ops.spend(n.len() as u32 * 16);
+                    let (t, k) = n.gaps(&Pose { p: p.pts[i], th: p.head[i] }, body.front, 0.0, body.half, body.wheel);
+                    t > 0.25 && k > 0.12
+                }
+                _ => false,
+            };
+            if !fits {
+                p.free = i;
+                break;
+            }
+            p.tight[i] = 0.9;
+            p.clear = p.clear.min(0.2);
+            continue;
         }
         // Little room means little speed: 35 cm to spare beside the bodywork is worth 18 km/h.
         p.tight[i] = ((thing - hard_thing) / 0.07).min((any - hard_kerb) / 0.02).max(1.2);
@@ -629,7 +645,7 @@ pub fn decide(w: &Want) -> Decision {
             if p.pts.len() < 4 {
                 continue;
             }
-            check_static(&mut p, w.grid, &w.body, &mut ops);
+            check_static(&mut p, w.grid, if w.v < 1.6 { Some(w.near) } else { None }, &w.body, &mut ops);
             envelope(&mut p, lim, &mut ops);
             paths.push(p);
         }
@@ -779,7 +795,7 @@ mod tests {
     fn open_road_means_go() {
         let g = road_grid(60.0);
         let r = straight_route(50);
-        let d = decide(&Want { route: &r, pose: Pose::default(), v: 6.0, a_now: 0.0, grid: &g, movers: &[], ghosts: &[], lim: limits(), body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
+        let d = decide(&Want { route: &r, pose: Pose::default(), v: 6.0, a_now: 0.0, grid: &g, near: &Near::default(), movers: &[], ghosts: &[], lim: limits(), body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
         assert!(d.accel > 0.5, "accel {} reason {:?}", d.accel, d.reason);
         assert_eq!(d.reason, Reason::Accelerate);
         assert!(d.offset.abs() < 0.1);
@@ -799,7 +815,7 @@ mod tests {
         let mut last = None;
         let mut passed = false;
         for _ in 0..200 {
-            let d = decide(&Want { route: &r, pose, v, a_now: a, grid: &g, movers: &[], ghosts: &[], lim: limits(), body: body(), last, curv_now: 0.0, steer_dead: 0.2 });
+            let d = decide(&Want { route: &r, pose, v, a_now: a, grid: &g, near: &Near::default(), movers: &[], ghosts: &[], lim: limits(), body: body(), last, curv_now: 0.0, steer_dead: 0.2 });
             last = Some((d.offset, d.accel));
             // A plain car: the asked acceleration arrives after a lag, and it steers along the path.
             a += (d.accel - a) * (DECIDE_S / 0.3);
@@ -829,7 +845,7 @@ mod tests {
         let r = straight_route(50);
         // Coming from the right on a course that crosses 18 m ahead in two seconds.
         let m = [Mover { id: 7, p: v2(18.0, -14.0), v: v2(0.0, 7.0), r: 1.2 }];
-        let d = decide(&Want { route: &r, pose: Pose::default(), v: 9.0, a_now: 0.0, grid: &g, movers: &m, ghosts: &[], lim: limits(), body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
+        let d = decide(&Want { route: &r, pose: Pose::default(), v: 9.0, a_now: 0.0, grid: &g, near: &Near::default(), movers: &m, ghosts: &[], lim: limits(), body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
         assert!(d.accel < 0.0, "accel {} reason {:?}", d.accel, d.reason);
         assert!(matches!(d.reason, Reason::Yield { id: 7, .. }), "reason {:?}", d.reason);
     }
@@ -839,14 +855,14 @@ mod tests {
         let g = road_grid(60.0);
         let r = straight_route(50);
         let lim = limits();
-        let none = decide(&Want { route: &r, pose: Pose::default(), v: 9.0, a_now: 0.0, grid: &g, movers: &[], ghosts: &[], lim, body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
+        let none = decide(&Want { route: &r, pose: Pose::default(), v: 9.0, a_now: 0.0, grid: &g, near: &Near::default(), movers: &[], ghosts: &[], lim, body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
         // Something could step out 12 m ahead, 2.2 m to the right of the path, at a brisk walk.
         let ghost = [Ghost { id: 1, p: v2(12.0, -2.2), speed: 2.3, r: 0.3, kind: 0, caution: 0.35 }];
-        let with = decide(&Want { route: &r, pose: Pose::default(), v: 9.0, a_now: 0.0, grid: &g, movers: &[], ghosts: &ghost, lim, body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
+        let with = decide(&Want { route: &r, pose: Pose::default(), v: 9.0, a_now: 0.0, grid: &g, near: &Near::default(), movers: &[], ghosts: &ghost, lim, body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
         assert!(with.accel < none.accel - 0.5 || with.offset > 0.5, "without {} with {} offset {}", none.accel, with.accel, with.offset);
         // The same blind spot assumed to hide a sprinter slows it more, or pushes it further away.
         let fast = [Ghost { id: 1, p: v2(12.0, -2.2), speed: 4.0, r: 0.3, kind: 0, caution: 1.0 }];
-        let worst = decide(&Want { route: &r, pose: Pose::default(), v: 9.0, a_now: 0.0, grid: &g, movers: &[], ghosts: &fast, lim, body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
+        let worst = decide(&Want { route: &r, pose: Pose::default(), v: 9.0, a_now: 0.0, grid: &g, near: &Near::default(), movers: &[], ghosts: &fast, lim, body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
         assert!(worst.accel <= with.accel + 1e-3 || worst.offset > with.offset);
     }
 
@@ -856,7 +872,7 @@ mod tests {
         let r = straight_route(50);
         let movers: Vec<Mover> = (0..40).map(|i| Mover { id: i, p: v2(10.0 + i as f32, 8.0 + (i % 5) as f32), v: v2(-3.0, -1.0), r: 1.0 }).collect();
         let ghosts: Vec<Ghost> = (0..40).map(|i| Ghost { id: i, p: v2(5.0 + i as f32, -4.0), speed: 2.0, r: 0.3, kind: 0, caution: 0.3 }).collect();
-        let d = decide(&Want { route: &r, pose: Pose::default(), v: 8.0, a_now: 0.0, grid: &g, movers: &movers, ghosts: &ghosts, lim: limits(), body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
+        let d = decide(&Want { route: &r, pose: Pose::default(), v: 8.0, a_now: 0.0, grid: &g, near: &Near::default(), movers: &movers, ghosts: &ghosts, lim: limits(), body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
         assert!(d.ops.used <= BUDGET, "used {}", d.ops.used);
         assert!(d.ops.starved, "with this much going on the engine has to cut its search short");
         assert!(!d.path.is_empty());

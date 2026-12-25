@@ -6,7 +6,7 @@
 
 use crate::math::*;
 use crate::sense::{Class, Echo};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const CELL: f32 = 0.4;
 pub const SIZE: usize = 180;
@@ -32,6 +32,56 @@ pub struct Grid {
     looked: BTreeSet<(i32, i32)>,
     /// Counted operations of the last update.
     pub ops: u32,
+}
+
+/// Echoes close to the car, kept as points. The grid is made of squares the width of a forearm; a
+/// car that creeps past something with a hand's width to spare needs better than that.
+#[derive(Clone, Debug, Default)]
+pub struct Near {
+    pts: BTreeMap<(i32, i32), (V2, bool, u32)>,
+}
+
+impl Near {
+    const REACH: f32 = 9.0;
+
+    /// Takes in a scan. Call after the grid has taken it in: a point goes when the grid has seen
+    /// its place empty.
+    pub fn take(&mut self, echoes: &[Echo], pose: &Pose, g: &Grid, tick: u32) {
+        for e in echoes {
+            if e.p.len() < Self::REACH && matches!(e.class, Class::Thing | Class::Kerb) {
+                let p = pose.outward(e.p);
+                let key = ((p.x * 5.0).floor() as i32, (p.y * 5.0).floor() as i32);
+                self.pts.insert(key, (p, e.class == Class::Thing, tick));
+            }
+        }
+        self.pts.retain(|_, (p, _, t)| p.dist(pose.p) < Self::REACH + 2.0 && tick.saturating_sub(*t) < 400 && g.at(*p).map_or(false, |i| g.blocked_cell(i)));
+    }
+
+    pub fn len(&self) -> usize {
+        self.pts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pts.is_empty()
+    }
+
+    /// Smallest gap at a pose between the bodywork and anything that stands up, and between the
+    /// strip the wheels run in and any kerb.
+    pub fn gaps(&self, pose: &Pose, front: f32, rear: f32, half: f32, wheel: f32) -> (f32, f32) {
+        let (c, s) = (pose.th.cos(), pose.th.sin());
+        let (mut thing, mut kerb) = (f32::INFINITY, f32::INFINITY);
+        for (p, stands, _) in self.pts.values() {
+            let d = *p - pose.p;
+            let (x, y) = (c * d.x + s * d.y, c * d.y - s * d.x);
+            if *stands {
+                thing = thing.min((x - x.clamp(rear, front)).hypot((y.abs() - half).max(0.0)));
+            } else {
+                // The overhangs pass over a kerb. The wheels do not.
+                kerb = kerb.min((x - x.clamp(-0.4, (front - 0.5).max(0.0))).hypot((y.abs() - wheel).max(0.0)));
+            }
+        }
+        (thing, kerb)
+    }
 }
 
 /// Size of a remembered patch, metres.

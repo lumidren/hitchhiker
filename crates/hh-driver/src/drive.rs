@@ -4,7 +4,7 @@
 use crate::backup;
 use crate::contact::Act;
 use crate::futures::{self, Cap, Decision, Ghost, Limits, Mover, Outline, Reason, Want};
-use crate::grid::Grid;
+use crate::grid::{Grid, Near};
 use crate::know::Knowledge;
 use crate::math::*;
 use crate::odom::Odo;
@@ -28,6 +28,7 @@ pub struct Why {
 #[derive(Clone, Debug)]
 pub struct Drive {
     pub grid: Grid,
+    pub near: Near,
     pub tracker: Tracker,
     pub route: Route,
     pub crumbs: Crumbs,
@@ -56,7 +57,7 @@ pub struct Drive {
     /// Counted operations of perception per scan, at its worst.
     pub see_ops_peak: u32,
     /// Ticks spent standing with nothing moving in the way, and where a back-up began.
-    jam: u32,
+    pub jam: u32,
     backing: Option<(backup::Plan, f32)>,
     /// Times the car has had to back up.
     pub backups: u32,
@@ -66,6 +67,7 @@ impl Drive {
     pub fn new(dest_heading: f32) -> Drive {
         Drive {
             grid: Grid::new(V2::ZERO),
+            near: Near::default(),
             tracker: Tracker::default(),
             route: Route::default(),
             crumbs: Crumbs::default(),
@@ -102,6 +104,7 @@ impl Drive {
         self.tracker.update(&s.echoes, &o.pose, &self.grid, tick, 2.0 * TICK_S);
         self.grid.take(&s.echoes, &o.pose, &eyes, tick);
         self.grid.measure();
+        self.near.take(&s.echoes, &o.pose, &self.grid, tick);
         self.see_ops_peak = self.see_ops_peak.max(self.grid.ops + self.tracker.ops);
     }
 
@@ -266,7 +269,7 @@ impl Drive {
             let lim = self.limits(k, o, safety, told);
             let movers: Vec<Mover> = self.tracker.movers().map(|t| Mover { id: t.id, p: t.p, v: t.v, r: t.r }).collect();
             let curv_now = if o.v > 0.7 { o.w / o.v } else { self.curv_cmd };
-            let d = futures::decide(&Want { route: &self.route, pose: o.pose, v: o.v.max(0.0), a_now: o.a, grid: &self.grid, movers: &movers, ghosts: &self.ghosts, lim, body, last: self.last, curv_now, steer_dead: k.steer_dead });
+            let d = futures::decide(&Want { route: &self.route, pose: o.pose, v: o.v.max(0.0), a_now: o.a, grid: &self.grid, near: &self.near, movers: &movers, ghosts: &self.ghosts, lim, body, last: self.last, curv_now, steer_dead: k.steer_dead });
             self.last = Some((d.offset, d.accel));
             self.ops_peak = self.ops_peak.max(d.ops.used);
             self.decisions += 1;
