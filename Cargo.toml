@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hh-link",
+    "crates/hh-world",
+    "crates/hh-safety",
+    "crates/hh-driver",
+    "crates/hh-rig",
+    "crates/hh-bench",
+    "crates/hh-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["lumidren"]
+repository = "https://github.com/lumidren/hitchhiker"
+
+# Whole drives are simulated in the tests, so even test builds are optimised.
+[profile.dev]
+opt-level = 2
+
+[profile.test]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+debug = false
