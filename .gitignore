@@ -1,0 +1,16 @@
+target/
+node_modules/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+Thumbs.db
+/out/
+/build/
+.render/
+.heavy.lock/
+.sealed/
+.claude/
+*.kicad_prl
+*-backups/
+*-draft.jpg
