@@ -1,0 +1,11 @@
+[package]
+name = "hh-world"
+description = "The opponent: a seeded world with vehicle physics, a town, traffic and raw sensors. The truth lives here and the driver cannot reach it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+hh-link = { path = "../hh-link" }
