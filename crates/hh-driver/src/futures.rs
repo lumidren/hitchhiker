@@ -264,7 +264,10 @@ fn lay(w: &Want, offset: f32, ops: &mut Ops) -> Option<Path> {
     }
     let n = (length / DS) as usize + 1;
     let v = w.v.max(1.5);
-    let lag = (DS / (v * w.steer_dead.max(0.05))).min(1.0);
+    // The steering answers late and then moves at its own pace. Half of the measured answer time is
+    // taken as nothing happening, and swinging from straight to full lock as taking one and a half.
+    let hold = 0.5 * w.steer_dead * v;
+    let slew_time = 1.5 * w.steer_dead + 0.1;
     let curv_max = if w.lim.curv_max > 0.0 { w.lim.curv_max } else { 0.2 };
     let mut pose = w.pose;
     let mut k = w.curv_now.clamp(-curv_max, curv_max);
@@ -272,13 +275,16 @@ fn lay(w: &Want, offset: f32, ops: &mut Ops) -> Option<Path> {
     let mut pts = Vec::with_capacity(n);
     let mut head = Vec::with_capacity(n);
     let mut curv = Vec::with_capacity(n);
-    for _ in 0..n {
+    let slew = curv_max * DS / (v * slew_time);
+    for i in 0..n {
         pts.push(pose.p);
         head.push(pose.th);
         curv.push(k);
         let (want, at) = pursue(route, offset, &pose, v, curv_max, s);
         s = at;
-        k += (want - k) * lag;
+        if i as f32 * DS >= hold {
+            k += (want - k).clamp(-slew, slew);
+        }
         let mid = pose.th + 0.5 * k * DS;
         pose.p = pose.p + V2::from_angle(mid) * DS;
         pose.th = wrap(pose.th + k * DS);

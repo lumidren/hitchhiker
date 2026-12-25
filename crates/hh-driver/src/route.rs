@@ -20,6 +20,8 @@ pub struct Route {
     pub ops: u32,
     /// True if the search found nowhere to go.
     pub stuck: bool,
+    /// The place the car is making for: the goal itself, or an open end beyond the picture.
+    pub aim: V2,
     /// Reachable places at the edge of what has been seen, for showing.
     pub edges: Vec<V2>,
 }
@@ -306,7 +308,12 @@ pub fn plan(q: &Ask) -> Route {
         if x < 2 || y < 2 || x + 2 >= N || y + 2 >= N {
             // The edge of the picture is only an edge if the car has not looked beyond it before.
             let p = centre(g, x, y);
-            return [(3.2, 0.0), (-3.2, 0.0), (0.0, 3.2), (0.0, -3.2)].iter().any(|(dx, dy)| !g.looked_at(p + v2(*dx, *dy)));
+            // Only straight out over that edge: beside the place there may be a wall, and what is
+            // behind a wall is not a way on.
+            return [(3.2, 0.0), (-3.2, 0.0), (0.0, 3.2), (0.0, -3.2)].iter().any(|(dx, dy)| {
+                let out = p + v2(*dx, *dy);
+                g.cell_of(out).is_none() && !g.looked_at(out)
+            });
         }
         for (dx, dy, _) in dirs {
             let (nx, ny) = ((x as i32 + dx) as usize, (y as i32 + dy) as usize);
@@ -352,29 +359,32 @@ pub fn plan(q: &Ask) -> Route {
         }
     }
     ops += (N * N * 24) as u32;
-    // Stay with the previous goal if it is still about as good: a goal that flickers makes a car weave.
+    // Stay with the previous goal. A car that keeps changing its mind goes nowhere, and swings the
+    // wheel from side to side doing it. The goal is given up when it has been reached, when it turns
+    // out not to be a way on, or when something very much better has come into view.
     if let (Some((sc, _)), Some(prev)) = (goal, q.prev_goal) {
         if let Some((px, py)) = coarse_of(g, prev) {
             let mut keep: Option<(f32, usize)> = None;
-            for dy in -3i32..=3 {
-                for dx in -3i32..=3 {
+            for dy in -5i32..=5 {
+                for dx in -5i32..=5 {
                     let (x, y) = (px as i32 + dx, py as i32 + dy);
                     if x < 0 || y < 0 || x as usize >= N || y as usize >= N {
                         continue;
                     }
                     let j = y as usize * N + x as usize;
-                    if best[j] == u32::MAX || centre(g, x as usize, y as usize).dist(start_p) < 10.0 {
+                    let c = centre(g, x as usize, y as usize);
+                    if best[j] == u32::MAX || c.dist(start_p) < 9.0 {
                         continue;
                     }
-                    let s2 = score(j);
+                    let s2 = score(j) - c.dist(prev);
                     if keep.map_or(true, |k| s2 > k.0) {
                         keep = Some((s2, j));
                     }
                 }
             }
             if let Some((ks, kj)) = keep {
-                if ks > sc - 8.0 {
-                    goal = Some((ks, kj));
+                if ks > sc - 40.0 {
+                    goal = Some((ks + 25.0, kj));
                 }
             }
         }
@@ -385,11 +395,13 @@ pub fn plan(q: &Ask) -> Route {
         if g.cell_of(*e).is_some() {
             continue;
         }
-        let sc = place(*e) + EDGE - 0.15 * e.dist(start_p) - 5.0;
+        let mine = q.prev_goal.map_or(false, |p| p.dist(*e) < 6.0);
+        let sc = place(*e) + EDGE - 0.15 * e.dist(start_p) - 5.0 + if mine { 40.0 } else { 0.0 };
         if via.map_or(true, |v| sc > v.0) {
             via = Some((sc, *e));
         }
     }
+    let mut aim: Option<V2> = None;
     if let Some((ve, e)) = via {
         if goal.map_or(true, |(sc, _)| ve > sc + 3.0) {
             // Head for the place on the picture from which the rest of the way is shortest.
@@ -408,6 +420,7 @@ pub fn plan(q: &Ask) -> Route {
                 }
             }
             if let Some((_, i)) = near {
+                aim = Some(e);
                 goal = Some((ve, i));
             }
         }
@@ -482,7 +495,8 @@ pub fn plan(q: &Ask) -> Route {
     let pts = resample(&pts, 1.0);
     let goal = *pts.last().unwrap_or(&q.pose.p);
     let edges = (0..N * N).filter(|i| best[*i] != u32::MAX && is_edge(*i)).map(|i| centre(g, i % N, i / N)).collect();
-    Route { pts, goal, ops, stuck: false, edges }
+    let aim = aim.unwrap_or(centre(g, target % N, target / N));
+    Route { pts, goal, ops, stuck: false, aim, edges }
 }
 
 /// Points at equal spacing along a polyline.

@@ -152,7 +152,7 @@ impl Drive {
             return;
         }
         self.route_tick = tick;
-        let prev = if self.route.is_empty() { None } else { Some(self.route.goal) };
+        let prev = if self.route.is_empty() { None } else { Some(self.route.aim) };
         let ask = |pose: Pose, front: f32, d: &Drive| route::plan(&route::Ask { grid: &d.grid, pose, half, wheel, front, dest: d.dest, line: d.line, prev_goal: prev, curv_max: k.curvature_max, crumbs: &d.crumbs, ends: &d.ends.at });
         // How much of the old route is still good.
         let keep = 4.0 + 1.3 * o.v.max(0.0);
