@@ -391,12 +391,12 @@ mod tests {
             }
         }
         let scan = scan.unwrap();
-        // Third ring, tilted 0.14 rad down: on flat ground it lands at height / sin(tilt), give or take
+        // Fifth ring, tilted 0.14 rad down: on flat ground it lands at height / sin(tilt), give or take
         // the mount's own small tilt. Look sideways, where the body is not in the way.
         let expect = mount.pos[2] / 0.14f64.sin();
         let mut near = 0;
         for i in 0..240 {
-            let r = scan[2 * 240 + i] as f64;
+            let r = scan[4 * 240 + i] as f64;
             if r > 0.0 && (r / expect - 1.0).abs() < 0.25 {
                 near += 1;
             }

@@ -14,14 +14,15 @@ pub struct VehicleDesign {
     pub sensors: Vec<SensorSpec>,
 }
 
-/// A lidar with four rings: level, and three tilted down to see low things and the ground.
-pub fn lidar4(mount: Mount) -> SensorSpec {
+/// A lidar with eight rings: level, and seven tilted down to see low things and the ground at
+/// about 36, 22, 13, 9, 7, 5 and 4 m from a roof-height mount.
+pub fn lidar8(mount: Mount) -> SensorSpec {
     SensorSpec {
         kind: SensorKind::Lidar {
             az0: -std::f64::consts::PI,
             az_step: std::f64::consts::TAU / 240.0,
             n_az: 240,
-            rings: vec![0.0, -0.052, -0.14, -0.28],
+            rings: vec![0.0, -0.026, -0.052, -0.087, -0.14, -0.21, -0.28, -0.38],
             max_range: 50.0,
         },
         mount,
@@ -120,7 +121,7 @@ pub fn ordinary_spec(rng: &mut Rng) -> VehicleSpec {
 pub fn usual_sensors(spec: &VehicleSpec, rng: &mut Rng, odd: f64) -> Vec<SensorSpec> {
     let front = spec.wheelbase + spec.front_overhang();
     let mut out = Vec::new();
-    out.push(lidar4(Mount {
+    out.push(lidar8(Mount {
         pos: [spec.wheelbase * rng.range(0.35, 0.6), rng.gauss(0.0, 0.05 + 0.25 * odd), spec.height + rng.range(0.25, 0.45)],
         yaw: rng.gauss(0.0, 0.03 + 1.2 * odd),
         pitch: rng.gauss(0.0, 0.006 + 0.03 * odd),
@@ -170,8 +171,10 @@ pub fn ordinary(rng: &mut Rng) -> VehicleDesign {
 
 /// The rough maximum size a driver is told: never below the truth, up to half as much again.
 pub fn rough_size(spec: &VehicleSpec, rng: &mut Rng) -> [f32; 2] {
-    let up = |v: f64, k: f64| ((v * k * 2.0).ceil() / 2.0) as f32;
-    [up(spec.length, rng.range(1.1, 1.45)), up(spec.width, rng.range(1.1, 1.35))]
+    // A person asked for the size of a vehicle says something like "about five metres by two":
+    // over by a twentieth to a quarter, rounded up.
+    let up = |v: f64, k: f64, to: f64| ((v * k / to).ceil() * to) as f32;
+    [up(spec.length, rng.range(1.05, 1.3), 0.25), up(spec.width, rng.range(1.05, 1.25), 0.1)]
 }
 
 #[cfg(test)]
