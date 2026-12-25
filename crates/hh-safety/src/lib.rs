@@ -178,6 +178,19 @@ pub fn speed_for(d: u32, a: u32, t_ms: u32) -> u32 {
     v
 }
 
+/// Brake commands are grouped by strength: from a quarter, from 45 %, from 65 %, from 85 %.
+const BUCKET_FLOOR: [i16; 4] = [250, 450, 650, 850];
+
+fn bucket(level: i16) -> usize {
+    let mut b = 0;
+    for (i, f) in BUCKET_FLOOR.iter().enumerate() {
+        if level >= *f {
+            b = i;
+        }
+    }
+    b
+}
+
 fn tighten(ceiling: &mut u32, limit: &mut Limit, v: u32, why: Limit) {
     if v < *ceiling {
         *ceiling = v;
@@ -350,6 +363,8 @@ pub struct Core {
     wheels: usize,
     // Rest and inertial speed.
     still: u16,
+    quiet: u16,
+    was_still: bool,
     g_ref: [i32; 3],
     g_n: u16,
     w_ref: [i32; 3],
@@ -368,7 +383,8 @@ pub struct Core {
     brake: Option<(u8, i8)>,
     decel: u32,
     decel_level: i16,
-    demo: [(u32, i16); 2],
+    /// The two most recent demonstrations at each of four levels of brake command.
+    demo: [[u32; 2]; 4],
     brake_delay: u16,
     braked_from: u32,
     strikes: u8,
@@ -397,6 +413,8 @@ impl Core {
             hop_ticks: [0; MAX_WHEELS],
             wheels: 0,
             still: 0,
+            quiet: 0,
+            was_still: false,
             g_ref: [0; 3],
             g_n: 0,
             w_ref: [0; 3],
@@ -414,7 +432,7 @@ impl Core {
             brake: None,
             decel: 0,
             decel_level: 0,
-            demo: [(0, 0); 2],
+            demo: [[0; 2]; 4],
             brake_delay: 2,
             braked_from: 0,
             strikes: 0,
@@ -506,9 +524,17 @@ impl Core {
                 }
             }
         }
-        let was_still = self.still >= 8;
+        let was_still = self.was_still;
         self.still = if ticks_now == 0 && alive > 0 { self.still.saturating_add(1) } else { 0 };
-        let is_still = self.still >= 8;
+        // Wheels that have stopped turning are not proof of standing: they may be locked. If the
+        // motion sensor still feels more than a little, the vehicle is still moving.
+        let felt = match inp.motion {
+            Some((acc, _)) if !self.booting() => norm3([acc[0] - self.g_ref[0], acc[1] - self.g_ref[1], acc[2] - self.g_ref[2]]),
+            _ => 0,
+        };
+        self.quiet = if felt < 700 { self.quiet.saturating_add(1) } else { 0 };
+        let is_still = self.still >= 8 && self.quiet >= 4;
+        self.was_still = is_still;
         let idle = self.out.iter().all(|c| c.unsigned_abs() < 50);
 
         // --- Motion sensor --------------------------------------------------------------------
@@ -886,7 +912,9 @@ impl Core {
                         let scaled = if p.level >= 900 || expect == 0 { dec } else { (self.decel as u64 * dec as u64 / expect as u64) as u32 };
                         self.decel = scaled.min(self.decel);
                         self.decel_level = FULL;
-                        self.demo = [(self.decel, FULL); 2];
+                        // What was demonstrated before no longer holds.
+                        self.demo = [[0; 2]; 4];
+                        self.demo[3] = [self.decel; 2];
                         self.strikes = 0;
                     }
                 }
@@ -896,22 +924,25 @@ impl Core {
     }
 
     fn note_demo(&mut self, dec: u32, level: i16, v0: u32) {
-        self.demo[0] = self.demo[1];
-        self.demo[1] = (dec, level);
+        let b = bucket(level);
+        self.demo[b][0] = self.demo[b][1];
+        self.demo[b][1] = dec;
         self.braked_from = self.braked_from.max(v0);
     }
 
-    /// Counts on the weaker of the two most recent demonstrations, if that is more than is held now.
+    /// Counts on the best level of brake command that has been demonstrated twice: the weaker of its
+    /// two most recent demonstrations. A gentle stop says nothing against a hard one.
     fn set_decel(&mut self) {
-        let (a, la) = self.demo[0];
-        let (b, lb) = self.demo[1];
-        let (d, l) = if a == 0 || b < a { (b, lb) } else { (a, la) };
-        if a == 0 && self.decel > 0 {
-            return;
-        }
-        if d > self.decel {
-            self.decel = d;
-            self.decel_level = l;
+        for b in 0..4 {
+            let [x, y] = self.demo[b];
+            if x == 0 || y == 0 {
+                continue;
+            }
+            let d = x.min(y);
+            if d > self.decel {
+                self.decel = d;
+                self.decel_level = BUCKET_FLOOR[b];
+            }
         }
     }
 }
