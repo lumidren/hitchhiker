@@ -232,6 +232,11 @@ impl Drive {
         if r.stuck {
             r = ask(o.pose, body.front, self);
         }
+        if r.stuck && o.v < 0.3 {
+            // Nothing with the margins one would like. Standing still, look for a way that is merely
+            // wide enough. The futures engine measures the gap itself before the car moves.
+            r = route::plan(&route::Ask { grid: &self.grid, pose: o.pose, half: half - 0.3, wheel: wheel - 0.3, front: body.front, dest: self.dest, line: self.line, prev_goal: prev, curv_max: 0.0, crumbs: &self.crumbs, ends: &self.ends.at });
+        }
         if !r.stuck && !r.is_empty() {
             self.ends.update(&self.grid, &r.edges);
             self.route = r;
@@ -296,7 +301,7 @@ impl Drive {
         if self.jam >= 40 && self.jam % 20 == 0 && o.v.abs() < 0.1 {
             let toward = if self.route.is_empty() { self.dest } else { (self.route.at(12.0).0 - o.pose.p).norm() };
             let busy: Vec<V2> = self.tracker.movers().map(|t| t.p).collect();
-            if let Some(p) = backup::plan(&self.grid, &o.pose, &body, k.curvature_max, toward, &busy) {
+            if let Some(p) = backup::plan(&self.grid, &self.near, &o.pose, &body, k.curvature_max, toward, &busy) {
                 self.backing = Some((p, o.dist));
                 self.backups += 1;
                 return Act::Roles { steer: k.steer_for(p.curv, 0.0), drive: 0.0, brake: 0.3 };

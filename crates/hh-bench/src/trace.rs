@@ -114,7 +114,7 @@ fn detail(r: &Rig) {
     let wheel = (k.body.half_min + 0.12).min(k.body.half_width);
     let body = hh_driver::futures::Outline { front: k.body.front, rear: k.body.rear, half: k.body.half_width, wheel };
     let busy: Vec<_> = d.tracker.movers().map(|t| t.p).collect();
-    println!("back-up plan towards the destination: {:?}", hh_driver::backup::plan(&d.grid, &r.driver.odo.pose, &body, k.curvature_max, d.dest, &busy));
+    println!("back-up plan towards the destination: {:?}", hh_driver::backup::plan(&d.grid, &d.near, &r.driver.odo.pose, &body, k.curvature_max, d.dest, &busy));
     for t in d.tracker.movers() {
         let q = r.driver.odo.pose.inward(t.p);
         println!("  mover {} at ({:.1},{:.1}) speed {:.1} r {:.1} age {}", t.id, q.x, q.y, t.v.len(), t.r, t.age);

@@ -2,7 +2,7 @@
 //! metres, slowly, over ground it has seen, to a place it can drive on from.
 
 use crate::futures::Outline;
-use crate::grid::{Grid, Ground};
+use crate::grid::{Grid, Ground, Near};
 use crate::math::*;
 
 /// Speed to back up at, m/s.
@@ -64,7 +64,7 @@ fn ahead(grid: &Grid, body: &Outline, pose: &Pose, curv_max: f32, toward: V2) ->
 
 /// Looks for a way back that opens a way forward. `toward` is the direction the car wants to make
 /// progress in, `busy` the places of things that move.
-pub fn plan(grid: &Grid, pose: &Pose, body: &Outline, curv_max: f32, toward: V2, busy: &[V2]) -> Option<Plan> {
+pub fn plan(grid: &Grid, near: &Near, pose: &Pose, body: &Outline, curv_max: f32, toward: V2, busy: &[V2]) -> Option<Plan> {
     if busy.iter().any(|p| p.dist(pose.p) < 9.0 && pose.inward(*p).x < 1.0) {
         // Something is moving behind or beside the car. Not now.
         return None;
@@ -83,7 +83,11 @@ pub fn plan(grid: &Grid, pose: &Pose, body: &Outline, curv_max: f32, toward: V2,
             s += 0.25;
             let (any, thing) = room(grid, &q, body.rear, body.front);
             if any < need_any || thing < need_thing {
-                break;
+                // The squares say no. Ask the points themselves.
+                let (t, k) = near.gaps(&q, body.front, body.rear, body.half, body.wheel);
+                if near.is_empty() || t < 0.25 || k < 0.12 {
+                    break;
+                }
             }
             // Only over ground that has been looked at.
             let tail = q.outward(v2(body.rear - 0.3, 0.0));
@@ -135,25 +139,25 @@ mod tests {
     #[test]
     fn nose_against_a_wall_it_backs_off() {
         let g = yard(&[(v2(4.6, -9.0), v2(4.6, 9.0))]);
-        let p = plan(&g, &Pose::default(), &body(), 0.18, v2(0.0, 1.0), &[]).expect("a way back");
+        let p = plan(&g, &Near::default(), &Pose::default(), &body(), 0.18, v2(0.0, 1.0), &[]).expect("a way back");
         assert!(p.dist >= 1.0 && p.dist <= 8.0, "{p:?}");
     }
 
     #[test]
     fn with_a_clear_road_ahead_it_does_not() {
         let g = yard(&[]);
-        assert_eq!(plan(&g, &Pose::default(), &body(), 0.18, v2(1.0, 0.0), &[]), None);
+        assert_eq!(plan(&g, &Near::default(), &Pose::default(), &body(), 0.18, v2(1.0, 0.0), &[]), None);
     }
 
     #[test]
     fn it_does_not_back_into_anything() {
         // A wall ahead and a wall two metres behind the tail.
         let g = yard(&[(v2(4.6, -9.0), v2(4.6, 9.0)), (v2(-3.2, -9.0), v2(-3.2, 9.0))]);
-        if let Some(p) = plan(&g, &Pose::default(), &body(), 0.18, v2(0.0, 1.0), &[]) {
+        if let Some(p) = plan(&g, &Near::default(), &Pose::default(), &body(), 0.18, v2(0.0, 1.0), &[]) {
             assert!(p.dist < 2.0, "{p:?}");
         }
         // Someone is walking behind the car.
         let g = yard(&[(v2(4.6, -9.0), v2(4.6, 9.0))]);
-        assert_eq!(plan(&g, &Pose::default(), &body(), 0.18, v2(0.0, 1.0), &[v2(-4.0, 1.0)]), None);
+        assert_eq!(plan(&g, &Near::default(), &Pose::default(), &body(), 0.18, v2(0.0, 1.0), &[v2(-4.0, 1.0)]), None);
     }
 }
