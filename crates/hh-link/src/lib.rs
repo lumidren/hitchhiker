@@ -128,6 +128,11 @@ pub struct SafetyReport {
     /// How fast the safety core believes the vehicle is going, metres per second. Its scale is its
     /// own and tends to read high.
     pub speed: f32,
+    /// Deceleration the safety core counts on, m/s². Its cornering rule is built on it.
+    pub decel: f32,
+    /// What sets the ceiling: 0 brake not proven, 1 the told limit, 2 the fastest speed braked from,
+    /// 3 how far the sensors can be shown to see, 4 cornering, 5 a silent motion sensor.
+    pub limit: u8,
     /// The safety core changed the last command.
     pub intervened: bool,
     /// The safety core is holding an emergency stop.
