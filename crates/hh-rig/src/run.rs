@@ -1,11 +1,13 @@
 //! One whole run, from meeting the car to the end, and what it is scored on.
 
 use crate::{Outcome, Rig};
+use hh_driver::futures::{Block, Reason};
 use hh_link::TICK_S;
 use hh_world::design::ordinary;
 use hh_world::gen_dev::{town, DevOpts};
 use hh_world::rng::Rng;
 use hh_world::world::{Struck, World, WorldOpts};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,8 +53,40 @@ pub struct RunResult {
     pub ops_peak: u32,
     pub starved: u32,
     pub decisions: u32,
+    /// Seconds of driving spent under each kind of reason, and what set off each hard brake.
+    pub spent: BTreeMap<&'static str, f64>,
+    pub braked_for: BTreeMap<&'static str, u32>,
     /// The last reason given.
     pub why: String,
+}
+
+/// The kind of a reason, for counting.
+fn kind(r: &Reason) -> &'static str {
+    match r {
+        Reason::Cruise => "cruise",
+        Reason::Accelerate => "accelerate",
+        Reason::Capped(_) => "capped",
+        Reason::Bend(_) => "bend",
+        Reason::RoadEnds(_) => "road_ends",
+        Reason::Tight(_) => "tight",
+        Reason::Unsure(_) => "unsure",
+        Reason::Yield { .. } => "yield",
+        Reason::Hidden { .. } => "hidden",
+        Reason::Around(_) => "around",
+        Reason::NoEscape(Block::Road(_)) => "no_escape_road",
+        Reason::NoEscape(Block::Mover(_)) => "no_escape_mover",
+        Reason::NoEscape(Block::Ghost(_)) => "no_escape_hidden",
+        Reason::NoEscape(Block::None) => "no_escape",
+        Reason::Stuck => "stuck",
+        Reason::Backing(_) => "backing",
+        Reason::WrongWay => "wrong_way",
+        Reason::Standing => "standing",
+    }
+}
+
+fn counts<T: std::fmt::Display>(m: &BTreeMap<&'static str, T>, digits: usize) -> String {
+    let items: Vec<String> = m.iter().map(|(k, v)| format!("\"{k}\":{v:.digits$}")).collect();
+    format!("{{{}}}", items.join(","))
 }
 
 pub fn run(spec: &RunSpec) -> RunResult {
@@ -60,6 +94,8 @@ pub fn run(spec: &RunSpec) -> RunResult {
     let (mut learn_s, mut learn_m, mut top) = (0.0, 0.0, 0.0f64);
     let mut hard_brakes = 0;
     let mut braking = false;
+    let mut spent = BTreeMap::new();
+    let mut braked_for = BTreeMap::new();
     let mut began = false;
     let mut out = None;
     // First contact has its own limit: ten minutes, then it counts as a timeout.
@@ -78,8 +114,11 @@ pub fn run(spec: &RunSpec) -> RunResult {
             let v = &r.world.vehicle;
             top = top.max(v.vx);
             let hard = v.ax < -3.5 && v.vx > 0.5;
+            let why = r.driver.drive.log.last().map_or("none", |w| kind(&w.reason));
+            *spent.entry(why).or_insert(0.0) += TICK_S as f64;
             if hard && !braking {
                 hard_brakes += 1;
+                *braked_for.entry(why).or_insert(0u32) += 1;
             }
             braking = hard || (braking && v.ax < -1.5);
         }
@@ -103,6 +142,8 @@ pub fn run(spec: &RunSpec) -> RunResult {
         ops_peak: r.driver.drive.ops_peak,
         starved: r.driver.drive.starved,
         decisions: r.driver.drive.decisions,
+        spent,
+        braked_for,
         why: r.driver.drive.decision.as_ref().map(|d| hh_driver::drive::say(&d.reason)).unwrap_or_default(),
     }
 }
@@ -157,7 +198,7 @@ impl RunResult {
             _ => String::new(),
         };
         format!(
-            "{{\"seed\":{},\"outcome\":\"{}\",\"progress\":{:.1},\"goal\":{:.1},\"learn_s\":{:.1},\"learn_m\":{:.1},\"drive_s\":{:.1},\"drive_m\":{:.1},\"top\":{:.2},\"limit\":{:.2},\"kerb_strikes\":{},\"interventions\":{},\"backups\":{},\"flips\":{},\"hard_brakes\":{},\"ops_peak\":{},\"starved\":{},\"decisions\":{},\"why\":{}{}}}",
+            "{{\"seed\":{},\"outcome\":\"{}\",\"progress\":{:.1},\"goal\":{:.1},\"learn_s\":{:.1},\"learn_m\":{:.1},\"drive_s\":{:.1},\"drive_m\":{:.1},\"top\":{:.2},\"limit\":{:.2},\"kerb_strikes\":{},\"interventions\":{},\"backups\":{},\"flips\":{},\"hard_brakes\":{},\"ops_peak\":{},\"starved\":{},\"decisions\":{},\"spent\":{},\"braked_for\":{},\"why\":{}{}}}",
             self.seed,
             self.name(),
             self.progress,
@@ -176,6 +217,8 @@ impl RunResult {
             self.ops_peak,
             self.starved,
             self.decisions,
+            counts(&self.spent, 1),
+            counts(&self.braked_for, 0),
             text(&self.why),
             extra
         )

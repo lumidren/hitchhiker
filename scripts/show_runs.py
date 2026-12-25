@@ -11,3 +11,9 @@ arr = [r for r in rows if r["outcome"] == "arrived"]
 print(dict(collections.Counter(r["outcome"] for r in rows)))
 if arr:
     print(f"arrived: mean speed {sum(r['drive_m'] for r in arr) / sum(r['drive_s'] for r in arr):.2f} m/s, hard brakes per km {1000 * sum(r['hard_brakes'] for r in arr) / sum(r['drive_m'] for r in arr):.1f}")
+for key, unit in (("spent", "share of driving time"), ("braked_for", "hard brakes")):
+    tot = collections.Counter()
+    for r in rows:
+        tot.update(r.get(key, {}))
+    n = sum(tot.values()) or 1
+    print(f"{unit}: " + ", ".join(f"{k} {100 * v / n:.0f}%" for k, v in tot.most_common(12)))

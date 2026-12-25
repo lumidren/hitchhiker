@@ -121,7 +121,7 @@ impl Rig {
 /// How a run ended.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    /// Far enough along the destination direction.
+    /// Far enough along the destination direction, or out of the town on that side.
     Arrived,
     /// Touched something.
     Contact(hh_world::world::Contact),
@@ -148,7 +148,9 @@ impl Rig {
             return Some(Outcome::Arrived);
         }
         if !self.world.town.inside(self.world.vehicle.rear_axle()) {
-            return Some(Outcome::Left);
+            // The simulated world ends here. Crossing out of town on the side of the destination is
+            // as good as arriving; crossing out anywhere else is not.
+            return Some(if self.world.progress() >= 0.75 * self.world.town.goal_progress { Outcome::Arrived } else { Outcome::Left });
         }
         if let Some(t0) = self.driver.drove_from {
             let driven = (self.world.tick.saturating_sub(t0)) as f64 * hh_link::TICK_S as f64;
