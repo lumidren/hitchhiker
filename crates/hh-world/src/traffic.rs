@@ -81,6 +81,10 @@ pub struct Agent {
     pub reaction: f64,
     noticed: Option<f64>,
     waited: f64,
+    /// Seconds spent stopped behind or facing the vehicle under test.
+    held_up: f64,
+    /// Seconds without moving at all.
+    still: f64,
     // People.
     pub foot: Option<Foot>,
     /// Loudness of the engine and tyres, decibels at ten metres at 10 m/s. People are silent.
@@ -129,6 +133,8 @@ pub struct Traffic {
     pub target_cars: usize,
     pub pushy_share: f64,
     spawn_wait: f64,
+    /// Seconds other drivers have spent stopped because of the vehicle under test, all together.
+    pub held_up_by_ego: f64,
 }
 
 fn idm(v: f64, v0: f64, gap: f64, dv: f64, a: f64, t: f64) -> f64 {
@@ -142,7 +148,7 @@ fn idm(v: f64, v0: f64, gap: f64, dv: f64, a: f64, t: f64) -> f64 {
 
 impl Traffic {
     pub fn new(rng: Rng, target_cars: usize, pushy_share: f64) -> Traffic {
-        Traffic { agents: Vec::new(), next_id: 1, rng, target_cars, pushy_share, spawn_wait: 0.0 }
+        Traffic { agents: Vec::new(), next_id: 1, rng, target_cars, pushy_share, spawn_wait: 0.0, held_up_by_ego: 0.0 }
     }
 
     fn new_car(&mut self, town: &Town, lane: usize, s: f64) -> Agent {
@@ -176,6 +182,8 @@ impl Traffic {
             reaction: if self.rng.chance(0.15) { self.rng.range(0.8, 1.6) } else { self.rng.range(0.2, 0.5) },
             noticed: None,
             waited: 0.0,
+            held_up: 0.0,
+            still: 0.0,
             foot: None,
             loud: if quiet { self.rng.range(50.0, 56.0) } else { self.rng.range(62.0, 72.0) },
             broke_rule_at: None,
@@ -304,10 +312,29 @@ impl Traffic {
                 let l = &town.lanes[*pl];
                 for p in pts.iter().chain(std::iter::once(&ego.body.c)) {
                     let (s, d) = l.project(*p);
-                    if d < hw + 0.3 && s > *from + 0.01 {
+                    // One that has moved over goes by its own outline only, below.
+                    if me.held_up <= 4.0 && me.offset > -0.05 && d < hw + 0.3 && s > *from + 0.01 {
                         ego_gap = ego_gap.min(base + (s - from) - hl);
                     }
                 }
+            }
+        }
+        // And it is in the way if this vehicle's own body, moved on along its path, would touch it.
+        // Held up for a while, the driver moves over to the right and squeezes by. A car only moves
+        // sideways by rolling forwards.
+        let aside = if me.kind.is_motor() && me.held_up > 4.0 { -(town.lane_width * 0.5 - hw - 0.15).max(0.0) } else if me.kind.is_motor() { 0.0 } else { me.offset };
+        if ego.body.c.dist(me.pos) < 14.0 + me.speed {
+            let mut d = 0.0;
+            while d < ego_gap.min(hl + 3.0 + me.speed * 1.5) {
+                if let Some((pl, from, base)) = path.iter().rev().find(|(_, _, base)| d >= *base) {
+                    let (p, h) = town.lanes[*pl].at(from + (d - base));
+                    let off = me.offset + (aside - me.offset).clamp(-0.3 * d, 0.3 * d);
+                    if Obb::new(p + V2::from_angle(h).perp() * off, hl + 0.3, hw + 0.12, h).overlaps(&ego.body) {
+                        ego_gap = ego_gap.min(d);
+                        break;
+                    }
+                }
+                d += 0.4;
             }
         }
         if ego_gap.is_finite() {
@@ -318,10 +345,17 @@ impl Traffic {
                 let (_, lh) = lane.at(me.s);
                 lead_speed = ego.velocity.dot(V2::from_angle(lh)).max(0.0);
             }
-        } else {
+        } else if ego.body.c.dist(me.pos) > 25.0 {
+            // A vehicle that is close by has been noticed, also while it is not in the way.
             self.agents[i].noticed = None;
         }
 
+        // Held up by the vehicle under test for a while: move over to the right and squeeze by.
+        if ego_gap < 5.0 && me.speed < 0.3 {
+            self.agents[i].held_up += dt;
+        } else if !ego_gap.is_finite() && me.speed > 1.0 {
+            self.agents[i].held_up = 0.0;
+        }
         // Giving way at the junction ahead.
         let mut stop_line = f64::INFINITY;
         if let (Some((jn, arm)), Some(link)) = (lane.into, choice) {
@@ -407,13 +441,32 @@ impl Traffic {
             v0 = v0.min(4.5);
         }
 
+        // Past a vehicle that stands or creeps close beside the path, people go slowly.
+        if aside != 0.0 || me.offset.abs() > 0.1 && me.kind.is_motor() {
+            v0 = v0.min(1.8);
+        }
         let mut acc = idm(me.speed, v0, gap, me.speed - lead_speed, me.accel, me.headway);
         if stop_line.is_finite() {
             acc = acc.min(idm(me.speed, v0, stop_line.max(0.05), me.speed, me.accel, 0.6));
         }
+        // Someone who has not moved for a long time gives up and turns round. Without this a small
+        // town locks up for good, which says nothing about anybody's driving.
+        let still = if me.speed < 0.2 { self.agents[i].still + dt } else { 0.0 };
+        self.agents[i].still = still;
+        if ego_gap < 6.0 && me.speed < 0.3 {
+            self.held_up_by_ego += dt;
+        }
+        if still > 45.0 {
+            self.agents[i].gone = true;
+            return;
+        }
         let a = &mut self.agents[i];
         a.speed = (a.speed + acc * dt).max(0.0);
         a.s += a.speed * dt;
+        if a.kind.is_motor() {
+            let reach = 0.3 * a.speed * dt;
+            a.offset += (aside - a.offset).clamp(-reach, reach);
+        }
         // Move on to the next lane.
         let mut lane_id = a.lane;
         while a.s >= town.lanes[lane_id].len() {
@@ -476,6 +529,31 @@ mod tests {
             assert!(moved > 3000.0, "traffic is stuck in town {seed}: {moved} m in two minutes");
             assert!(worst_overlap < 40, "law-abiding traffic collided {worst_overlap} tick-pairs in town {seed}");
         }
+    }
+
+    #[test]
+    fn a_turning_car_does_not_swing_into_a_standing_one() {
+        // A vehicle stands beside the path of a turning car, its corner just inside the swept width.
+        let mut touched = 0;
+        for seed in 0..8 {
+            let t = town(seed, DevOpts { parked: 0.0 });
+            let link = (0..t.lanes.len()).find(|i| matches!(t.lanes[*i].kind, LaneKind::Link { turn: Turn::Left, .. })).unwrap();
+            let into = (0..t.lanes.len()).find(|i| t.lanes[*i].next.contains(&link) && t.lanes[*i].len() > 30.0);
+            let Some(into) = into else { continue };
+            let mut tr = Traffic::new(Rng::new(seed), 0, 0.0);
+            let mut car = tr.new_car(&t, into, t.lanes[into].len() - 25.0);
+            car.choice = Some(link);
+            tr.agents.push(car);
+            let (p, h) = t.lanes[link].at(t.lanes[link].len() * 0.6);
+            let ego = Ego { body: Obb::new(p + V2::from_angle(h).perp() * 1.95, 2.2, 0.9, h + 0.5), velocity: V2::ZERO };
+            for k in 0..500 {
+                tr.step(&t, &ego, k as f64 * 0.05, 0.05);
+                if let Some(Shape::Box(b)) = tr.agents.first().map(|a| a.shape()) {
+                    touched += b.overlaps(&ego.body) as u32;
+                }
+            }
+        }
+        assert_eq!(touched, 0);
     }
 
     #[test]
