@@ -5,6 +5,8 @@
 //! world and the safety core never trusts the driver.
 #![forbid(unsafe_code)]
 
+pub mod run;
+
 use hh_driver::Driver;
 use hh_link::{Command, Frame, SafetyReport, Sample, StreamType};
 use hh_safety::{Config as CoreConfig, Core, Inputs, Output, FULL};
@@ -476,16 +478,19 @@ mod trace_drive {
             let cx = ((o.pose.p.x - origin.x) / cell) as i32;
             let cy = ((o.pose.p.y - origin.y) / cell) as i32;
             let route: Vec<(i32, i32)> = r.driver.drive.route.pts.iter().map(|p| (((p.x - origin.x) / cell) as i32, ((p.y - origin.y) / cell) as i32)).collect();
+            let edges: std::collections::BTreeSet<(i32, i32)> = r.driver.drive.route.edges.iter().map(|p| (((p.x - origin.x) / cell) as i32, ((p.y - origin.y) / cell) as i32)).collect();
             let nose = o.pose.p + hh_driver::math::V2::from_angle(o.pose.th) * 3.0;
             let (nx, ny) = (((nose.x - origin.x) / cell) as i32, ((nose.y - origin.y) / cell) as i32);
             eprintln!("   picture ({} m per character), car C heading {:.2}, nose N, route o:", cell, o.pose.th);
-            for y in (cy - 22..=cy + 22).rev() {
+            for y in (cy - 44..=cy + 44).rev() {
                 let mut line = String::new();
-                for x in cx - 30..=cx + 30 {
+                for x in cx - 48..=cx + 48 {
                     let ch = if (x, y) == (cx, cy) {
                         'C'
                     } else if (x, y) == (nx, ny) {
                         'N'
+                    } else if edges.contains(&(x, y)) {
+                        'E'
                     } else if route.contains(&(x, y)) {
                         'o'
                     } else if x < 0 || y < 0 || x >= n as i32 || y >= n as i32 {
@@ -507,78 +512,5 @@ mod trace_drive {
         for w in r.driver.drive.log.iter().take(60) {
             eprintln!("   why [{:>6.1}s] v {:>4.1} a {:>5.2}: {}", w.tick as f32 * 0.05, w.speed, w.accel, hh_driver::drive::say(&w.reason));
         }
-    }
-}
-
-#[cfg(test)]
-mod batch {
-    use super::*;
-    use hh_world::design::ordinary;
-    use hh_world::gen_dev::{town, DevOpts};
-    use hh_world::rng::Rng;
-    use hh_world::world::WorldOpts;
-    use std::sync::Arc;
-
-    /// Whole runs, one line each: first contact, then the drive. `--ignored --nocapture`,
-    /// HH_FROM_SEED, HH_RUNS, HH_TRAFFIC, HH_PARKED.
-    #[test]
-    #[ignore]
-    fn drive_batch() {
-        let first: u64 = std::env::var("HH_FROM_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let runs: u64 = std::env::var("HH_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(8);
-        let cars: usize = std::env::var("HH_TRAFFIC").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let parked: f64 = std::env::var("HH_PARKED").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-        let mut tally: std::collections::BTreeMap<String, u32> = Default::default();
-        for seed in first..first + runs {
-            let t = Arc::new(town(seed, DevOpts { parked }));
-            let mut rng = Rng::new(seed ^ 0xC0FFEE);
-            let world = World::new(t.clone(), ordinary(&mut rng), seed, WorldOpts { cars, pushy: 0.0 });
-            let mut r = Rig::new(world, true);
-            let mut out = None;
-            let mut k = 0u32;
-            let mut top: f64 = 0.0;
-            while out.is_none() && k < 20 * 1200 {
-                r.step();
-                k += 1;
-                out = r.outcome(420.0);
-                if r.driver.drove_from.is_some() {
-                    top = top.max(r.world.vehicle.vx);
-                }
-            }
-            let out = out.unwrap_or(Outcome::Timeout);
-            let name = match &out {
-                Outcome::Arrived => "arrived",
-                Outcome::Contact(_) => "contact",
-                Outcome::Refused(_) => "refused",
-                Outcome::Timeout => "timeout",
-                Outcome::Stuck => "stuck",
-                Outcome::Left => "left",
-            };
-            *tally.entry(name.to_string()).or_default() += 1;
-            let drove = r.driver.drove_from.map_or(0.0, |t0| (r.world.tick - t0) as f64 * 0.05);
-            let p = r.world.vehicle.rear_axle();
-            let why = r.driver.drive.decision.as_ref().map(|d| hh_driver::drive::say(&d.reason)).unwrap_or_default();
-            eprintln!(
-                "seed {seed:>3}: {name:<8} progress {:>4.0} of {:>4.0}, drove {:>4.0} s, top {:>4.1} of {:>4.1} m/s, kerb strikes {}, core cut in {:>4}, backed up {}, flips {}, at ({:.0},{:.0}) | {} {}",
-                r.world.progress(),
-                t.goal_progress,
-                drove,
-                top,
-                t.speed_limit,
-                r.world.kerb_strikes,
-                r.interventions,
-                r.driver.drive.backups,
-                r.driver.odo.flips,
-                p.x,
-                p.y,
-                why,
-                match &out {
-                    Outcome::Contact(c) => format!("{c:?}"),
-                    Outcome::Refused(w) => w.clone(),
-                    _ => String::new(),
-                }
-            );
-        }
-        eprintln!("tally: {tally:?}");
     }
 }

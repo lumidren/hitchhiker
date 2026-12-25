@@ -20,6 +20,8 @@ pub struct Route {
     pub ops: u32,
     /// True if the search found nowhere to go.
     pub stuck: bool,
+    /// Reachable places at the edge of what has been seen, for showing.
+    pub edges: Vec<V2>,
 }
 
 impl Route {
@@ -136,6 +138,29 @@ impl Crumbs {
     }
 }
 
+/// Open ends: places at the edge of what had been seen when the car last saw them, where the way
+/// went on and the car did not. When every way it can see is used up, it goes back to one of these.
+#[derive(Clone, Debug, Default)]
+pub struct Ends {
+    pub at: Vec<V2>,
+}
+
+impl Ends {
+    /// Takes in the edges found on the picture as it is now.
+    pub fn update(&mut self, g: &Grid, edges: &[V2]) {
+        // On the picture, what is no longer an edge has been looked into.
+        self.at.retain(|e| {
+            let inside = [(2.0, 0.0), (-2.0, 0.0), (0.0, 2.0), (0.0, -2.0)].iter().all(|(dx, dy)| g.cell_of(*e + v2(*dx, *dy)).is_some());
+            !inside || edges.iter().any(|q| q.dist(*e) < 4.0)
+        });
+        for q in edges {
+            if self.at.len() < 96 && !self.at.iter().any(|e| e.dist(*q) < 6.0) {
+                self.at.push(*q);
+            }
+        }
+    }
+}
+
 /// What the route search needs to know.
 pub struct Ask<'a> {
     pub grid: &'a Grid,
@@ -153,8 +178,9 @@ pub struct Ask<'a> {
     pub prev_goal: Option<V2>,
     /// Tightest curvature the steering can give. Zero if not known.
     pub curv_max: f32,
-    /// Where the car has already been on this trip.
+    /// Where the car has already been on this trip, and the ways it has seen and not taken.
     pub crumbs: &'a Crumbs,
+    pub ends: &'a [V2],
 }
 
 fn coarse_of(grid: &Grid, p: V2) -> Option<(usize, usize)> {
@@ -278,7 +304,9 @@ pub fn plan(q: &Ask) -> Route {
     let is_edge = |i: usize| -> bool {
         let (x, y) = (i % N, i / N);
         if x < 2 || y < 2 || x + 2 >= N || y + 2 >= N {
-            return true;
+            // The edge of the picture is only an edge if the car has not looked beyond it before.
+            let p = centre(g, x, y);
+            return [(3.2, 0.0), (-3.2, 0.0), (0.0, 3.2), (0.0, -3.2)].iter().any(|(dx, dy)| !g.looked_at(p + v2(*dx, *dy)));
         }
         for (dx, dy, _) in dirs {
             let (nx, ny) = ((x as i32 + dx) as usize, (y as i32 + dy) as usize);
@@ -289,15 +317,19 @@ pub fn plan(q: &Ask) -> Route {
         }
         false
     };
+    // How good a place is to be at, however one gets there.
+    let place = |p: V2| -> f32 {
+        let rel = p - q.line;
+        rel.dot(q.dest) - 0.6 * rel.cross(q.dest).abs() - (7.0 * q.crumbs.around(p)).min(60.0)
+    };
+    // Any way on is better than none, however far off the destination it lies.
+    const EDGE: f32 = 1000.0;
     let score = |i: usize| -> f32 {
         let p = centre(g, i % N, i / N);
-        let rel = p - q.line;
-        let progress = rel.dot(q.dest);
-        let off = rel.cross(q.dest).abs();
-        let detour = best[i] as f32 / 10.0 * STEP - p.dist(start_p);
-        let edge = if is_edge(i) { 45.0 } else { 0.0 };
+        let way = best[i] as f32 / 10.0 * STEP;
+        let edge = if is_edge(i) { EDGE } else { 0.0 };
         let road = if known[i] { 6.0 } else { 0.0 };
-        progress - 0.6 * off - 0.15 * detour.max(0.0) + edge + road - (7.0 * q.crumbs.around(p)).min(60.0)
+        place(p) - 0.15 * (way - p.dist(start_p)).max(0.0) + edge + road
     };
     let mut goal: Option<(f32, usize)> = None;
     let mut far: Option<(u32, usize)> = None;
@@ -346,6 +378,40 @@ pub fn plan(q: &Ask) -> Route {
                 }
             }
         }
+    }
+    // An open end that has slid off the picture may be better than anything on it.
+    let mut via: Option<(f32, V2)> = None;
+    for e in q.ends {
+        if g.cell_of(*e).is_some() {
+            continue;
+        }
+        let sc = place(*e) + EDGE - 0.15 * e.dist(start_p) - 5.0;
+        if via.map_or(true, |v| sc > v.0) {
+            via = Some((sc, *e));
+        }
+    }
+    if let Some((ve, e)) = via {
+        if goal.map_or(true, |(sc, _)| ve > sc + 3.0) {
+            // Head for the place on the picture from which the rest of the way is shortest.
+            let mut near: Option<(f32, usize)> = None;
+            for i in 0..N * N {
+                if best[i] == u32::MAX {
+                    continue;
+                }
+                let p = centre(g, i % N, i / N);
+                if p.dist(start_p) < 8.0 {
+                    continue;
+                }
+                let total = best[i] as f32 / 10.0 * STEP + 1.6 * p.dist(e);
+                if near.map_or(true, |n| total < n.0) {
+                    near = Some((total, i));
+                }
+            }
+            if let Some((_, i)) = near {
+                goal = Some((ve, i));
+            }
+        }
+        ops += (N * N * 8) as u32;
     }
     let target = match (goal, far) {
         (Some((_, i)), _) => i,
@@ -415,7 +481,8 @@ pub fn plan(q: &Ask) -> Route {
     }
     let pts = resample(&pts, 1.0);
     let goal = *pts.last().unwrap_or(&q.pose.p);
-    Route { pts, goal, ops, stuck: false }
+    let edges = (0..N * N).filter(|i| best[*i] != u32::MAX && is_edge(*i)).map(|i| centre(g, i % N, i / N)).collect();
+    Route { pts, goal, ops, stuck: false, edges }
 }
 
 /// Points at equal spacing along a polyline.
@@ -480,7 +547,7 @@ mod tests {
         wall(&mut g, v2(-6.0, 4.4), v2(34.0, 4.4));
         wall(&mut g, v2(-6.0, -4.4), v2(34.0, -4.4));
         g.measure();
-        let r = plan(&Ask { grid: &g, pose: Pose::default(), half: 1.0, wheel: 1.0, front: 3.5, dest: v2(1.0, 0.0), line: V2::ZERO, prev_goal: None, curv_max: 0.0, crumbs: &Crumbs::default() });
+        let r = plan(&Ask { grid: &g, pose: Pose::default(), half: 1.0, wheel: 1.0, front: 3.5, dest: v2(1.0, 0.0), line: V2::ZERO, prev_goal: None, curv_max: 0.0, crumbs: &Crumbs::default(), ends: &[] });
         assert!(!r.stuck && r.len() > 15.0, "route {} m", r.len());
         // Well along the corridor the route runs in the right-hand half, clear of the wall.
         let (p, h) = r.at(18.0);
@@ -500,7 +567,7 @@ mod tests {
         wall(&mut g, v2(11.6, -4.4), v2(11.6, -32.0));
         wall(&mut g, v2(20.4, -32.0), v2(20.4, 32.0));
         g.measure();
-        let ask = |dest: V2| plan(&Ask { grid: &g, pose: Pose::default(), half: 1.0, wheel: 1.0, front: 3.5, dest, line: V2::ZERO, prev_goal: None, curv_max: 0.0, crumbs: &Crumbs::default() });
+        let ask = |dest: V2| plan(&Ask { grid: &g, pose: Pose::default(), half: 1.0, wheel: 1.0, front: 3.5, dest, line: V2::ZERO, prev_goal: None, curv_max: 0.0, crumbs: &Crumbs::default(), ends: &[] });
         let left = ask(v2(0.0, 1.0));
         assert!(left.goal.y > 12.0, "goal {:?}", left.goal);
         let right = ask(v2(0.0, -1.0));
@@ -516,7 +583,7 @@ mod tests {
         wall(&mut g, v2(7.0, -3.4), v2(7.0, 3.4));
         wall(&mut g, v2(-4.0, -3.4), v2(-4.0, 3.4));
         g.measure();
-        let r = plan(&Ask { grid: &g, pose: Pose::default(), half: 1.0, wheel: 1.0, front: 3.5, dest: v2(1.0, 0.0), line: V2::ZERO, prev_goal: None, curv_max: 0.0, crumbs: &Crumbs::default() });
+        let r = plan(&Ask { grid: &g, pose: Pose::default(), half: 1.0, wheel: 1.0, front: 3.5, dest: v2(1.0, 0.0), line: V2::ZERO, prev_goal: None, curv_max: 0.0, crumbs: &Crumbs::default(), ends: &[] });
         assert!(r.stuck || r.len() < 6.0);
     }
 
@@ -531,8 +598,27 @@ mod tests {
             wall(&mut g, a, b);
         }
         g.measure();
-        let r = plan(&Ask { grid: &g, pose: Pose { p: v2(0.0, 0.0), th: 1.57 }, half: 1.0, wheel: 1.0, front: 3.0, dest: v2(1.0, 0.0), line: V2::ZERO, prev_goal: None, curv_max: 0.0, crumbs: &Crumbs::default() });
+        let r = plan(&Ask { grid: &g, pose: Pose { p: v2(0.0, 0.0), th: 1.57 }, half: 1.0, wheel: 1.0, front: 3.0, dest: v2(1.0, 0.0), line: V2::ZERO, prev_goal: None, curv_max: 0.0, crumbs: &Crumbs::default(), ends: &[] });
         assert!(!r.stuck && r.goal.x < -12.0, "goal {:?}", r.goal);
+    }
+
+    #[test]
+    fn an_open_end_off_the_picture_is_remembered_and_gone_back_to() {
+        // A closed yard with nothing left to see on the picture.
+        let mut g = Grid::new(V2::ZERO);
+        open(&mut g, -14.0, 14.0, -12.0, 12.0);
+        for (a, b) in [(v2(-14.4, 12.4), v2(14.4, 12.4)), (v2(-14.4, -12.4), v2(14.4, -12.4)), (v2(14.4, -12.4), v2(14.4, 12.4)), (v2(-14.4, -12.4), v2(-14.4, 12.4))] {
+            wall(&mut g, a, b);
+        }
+        g.measure();
+        let ask = |ends: &[V2]| plan(&Ask { grid: &g, pose: Pose { p: V2::ZERO, th: 0.0 }, half: 1.0, wheel: 1.0, front: 3.0, dest: v2(1.0, 0.0), line: V2::ZERO, prev_goal: None, curv_max: 0.0, crumbs: &Crumbs::default(), ends });
+        assert!(ask(&[]).goal.x > 0.0);
+        let back = ask(&[v2(-10.0, 60.0)]);
+        assert!(back.goal.y > 6.0 && back.goal.x < 4.0, "goal {:?}", back.goal);
+        // An end that is on the picture and no longer an edge is dropped. One off it is kept.
+        let mut ends = Ends { at: vec![v2(2.0, 2.0), v2(-10.0, 60.0)] };
+        ends.update(&g, &[]);
+        assert_eq!(ends.at, vec![v2(-10.0, 60.0)]);
     }
 
     #[test]

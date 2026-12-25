@@ -740,7 +740,7 @@ mod tests {
     }
 
     fn straight_route(len: usize) -> Route {
-        Route { pts: (0..=len).map(|i| v2(i as f32, 0.0)).collect(), goal: v2(len as f32, 0.0), ops: 0, stuck: false }
+        Route { pts: (0..=len).map(|i| v2(i as f32, 0.0)).collect(), goal: v2(len as f32, 0.0), ..Route::default() }
     }
 
     /// A grid in which a strip around the x axis has been seen to be road.

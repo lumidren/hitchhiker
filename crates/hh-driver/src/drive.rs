@@ -8,7 +8,7 @@ use crate::grid::Grid;
 use crate::know::Knowledge;
 use crate::math::*;
 use crate::odom::Odo;
-use crate::route::{self, Crumbs, Route};
+use crate::route::{self, Crumbs, Ends, Route};
 use crate::sense::Senses;
 use crate::tracks::Tracker;
 use hh_link::{SafetyReport, Told, TICK_S};
@@ -31,6 +31,7 @@ pub struct Drive {
     pub tracker: Tracker,
     pub route: Route,
     pub crumbs: Crumbs,
+    pub ends: Ends,
     pub decision: Option<Decision>,
     pub ghosts: Vec<Ghost>,
     /// Direction of the destination in the frame the car started in, and where the car set out from.
@@ -68,6 +69,7 @@ impl Drive {
             tracker: Tracker::default(),
             route: Route::default(),
             crumbs: Crumbs::default(),
+            ends: Ends::default(),
             decision: None,
             ghosts: Vec::new(),
             dest: V2::from_angle(dest_heading),
@@ -151,7 +153,7 @@ impl Drive {
         }
         self.route_tick = tick;
         let prev = if self.route.is_empty() { None } else { Some(self.route.goal) };
-        let ask = |pose: Pose, front: f32, d: &Drive| route::plan(&route::Ask { grid: &d.grid, pose, half, wheel, front, dest: d.dest, line: d.line, prev_goal: prev, curv_max: k.curvature_max, crumbs: &d.crumbs });
+        let ask = |pose: Pose, front: f32, d: &Drive| route::plan(&route::Ask { grid: &d.grid, pose, half, wheel, front, dest: d.dest, line: d.line, prev_goal: prev, curv_max: k.curvature_max, crumbs: &d.crumbs, ends: &d.ends.at });
         // How much of the old route is still good.
         let keep = 4.0 + 1.3 * o.v.max(0.0);
         let mut good = !self.route.is_empty() && off.abs() < 1.2 && self.route.len() - s0 > keep + 2.0;
@@ -180,6 +182,7 @@ impl Drive {
             r = ask(o.pose, body.front, self);
         }
         if !r.stuck && !r.is_empty() {
+            self.ends.update(&self.grid, &r.edges);
             self.route = r;
         } else if short {
             self.route = Route { stuck: true, ..Route::default() };

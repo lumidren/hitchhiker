@@ -6,6 +6,7 @@
 
 use crate::math::*;
 use crate::sense::{Class, Echo};
+use std::collections::BTreeSet;
 
 pub const CELL: f32 = 0.4;
 pub const SIZE: usize = 180;
@@ -26,8 +27,18 @@ pub struct Grid {
     dist: Vec<u8>,
     /// Distance to the nearest cell that holds something standing up, kerbs not counted.
     dist_thing: Vec<u8>,
+    /// Patches of ground that were seen and have since slid off the picture. What was on them is
+    /// forgotten; only that they have been looked at is kept, and only for this trip.
+    looked: BTreeSet<(i32, i32)>,
     /// Counted operations of the last update.
     pub ops: u32,
+}
+
+/// Size of a remembered patch, metres.
+const PATCH: f32 = 2.4;
+
+fn patch(p: V2) -> (i32, i32) {
+    ((p.x / PATCH).floor() as i32, (p.y / PATCH).floor() as i32)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +54,7 @@ pub enum Ground {
 impl Grid {
     pub fn new(centre: V2) -> Grid {
         let n = SIZE * SIZE;
-        Grid { origin: centre - v2(HALF, HALF), thing: vec![0; n], kerb: vec![0; n], road: vec![0; n], seen: vec![0; n], dist: vec![FAR; n], dist_thing: vec![FAR; n], ops: 0 }
+        Grid { origin: centre - v2(HALF, HALF), thing: vec![0; n], kerb: vec![0; n], road: vec![0; n], seen: vec![0; n], dist: vec![FAR; n], dist_thing: vec![FAR; n], looked: BTreeSet::new(), ops: 0 }
     }
 
     pub fn cell_of(&self, p: V2) -> Option<(usize, usize)> {
@@ -133,6 +144,14 @@ impl Grid {
         self.at(p).map_or(0, |i| self.seen[i])
     }
 
+    /// True if this place has been looked at on this trip, on the picture or since slid off it.
+    pub fn looked_at(&self, p: V2) -> bool {
+        match self.at(p) {
+            Some(i) => self.seen[i] > 0 || self.blocked_cell(i),
+            None => self.looked.contains(&patch(p)),
+        }
+    }
+
     /// Keeps the car near the middle of the grid by sliding the grid under it.
     pub fn follow(&mut self, car: V2) {
         let mid = self.origin + v2(HALF, HALF);
@@ -144,6 +163,18 @@ impl Grid {
         let sx = (d.x / CELL).round() as i64;
         let sy = (d.y / CELL).round() as i64;
         let n = SIZE as i64;
+        // Remember that the ground about to fall off the edge has been looked at.
+        for y in 0..n {
+            for x in 0..n {
+                let (nx, ny) = (x - sx, y - sy);
+                if (nx < 0 || ny < 0 || nx >= n || ny >= n) && self.looked.len() < 30_000 {
+                    let i = (y * n + x) as usize;
+                    if self.seen[i] > 0 || self.blocked_cell(i) {
+                        self.looked.insert(patch(self.centre_of(x as usize, y as usize)));
+                    }
+                }
+            }
+        }
         let shift = |src: &Vec<u8>, fill: u8| -> Vec<u8> {
             let mut out = vec![fill; src.len()];
             for y in 0..n {
@@ -357,6 +388,19 @@ mod tests {
 
     fn echo(x: f32, y: f32, class: Class) -> Echo {
         Echo { p: v2(x, y), h: 1.0, class, beam: 0, src: 0 }
+    }
+
+    #[test]
+    fn what_slides_off_is_forgotten_but_known_to_have_been_looked_at() {
+        let mut g = Grid::new(V2::ZERO);
+        g.take(&[echo(-30.0, 0.0, Class::Thing)], &Pose::default(), &[V2::ZERO], 5);
+        g.take(&[echo(-30.0, 0.0, Class::Thing)], &Pose::default(), &[V2::ZERO], 6);
+        g.measure();
+        assert_eq!(g.ground(v2(-30.0, 0.0)), Ground::Blocked);
+        g.follow(v2(30.0, 0.0));
+        assert_eq!(g.ground(v2(-30.0, 0.0)), Ground::Unknown, "what stood there is forgotten");
+        assert!(g.looked_at(v2(-30.0, 0.0)) && g.looked_at(v2(-20.0, 0.0)));
+        assert!(!g.looked_at(v2(-20.0, 20.0)) && !g.looked_at(v2(60.0, 0.0)));
     }
 
     #[test]
