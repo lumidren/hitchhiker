@@ -1,0 +1,11 @@
+[package]
+name = "hh-driver"
+description = "HITCHHIKER: the brain. It sees raw signals and three unlabelled channels, and nothing of the world's truth."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+hh-link = { path = "../hh-link" }
