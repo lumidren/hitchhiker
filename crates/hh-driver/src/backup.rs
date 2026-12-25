@@ -39,7 +39,8 @@ fn step(pose: &Pose, curv: f32, ds: f32) -> Pose {
 
 const CORNER: f32 = 0.3;
 
-/// How much progress along `toward` the best forward arc from a pose offers, metres.
+/// How good a pose is to drive on from: how far the best forward arc gets, and how much of that is
+/// progress along `toward`.
 fn ahead(grid: &Grid, body: &Outline, pose: &Pose, curv_max: f32, toward: V2) -> f32 {
     let mut best = 0.0f32;
     for k in [-1.0f32, -0.6, -0.3, 0.0, 0.3, 0.6, 1.0] {
@@ -53,12 +54,10 @@ fn ahead(grid: &Grid, body: &Outline, pose: &Pose, curv_max: f32, toward: V2) ->
             }
             q = next;
             s += 0.5;
-            // Where the car has got to, and which way it then points.
-            let far = (q.p - pose.p).dot(toward) + 3.0 * V2::from_angle(q.th).dot(toward);
-            if s >= 3.0 {
-                best = best.max(far);
-            }
         }
+        // Where the car has got to, and which way it then points.
+        let far = (q.p - pose.p).dot(toward) + 3.0 * V2::from_angle(q.th).dot(toward);
+        best = best.max(s + 0.4 * far);
     }
     best
 }

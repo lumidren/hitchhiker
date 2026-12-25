@@ -1,5 +1,6 @@
-//! Things that move. Echoes that stand up where the ground was seen empty a moment ago are grouped
-//! into blobs, and blobs are followed from scan to scan to get a velocity.
+//! Things that move. Echoes that stand up where a low beam found nothing a moment ago are grouped
+//! into blobs, and blobs are followed from scan to scan to get a velocity. Where the radar covers
+//! them, its range rate says at once whether a blob moves.
 //!
 //! No blob is ever told what it is. Size and speed are all there is to go on.
 
@@ -8,6 +9,15 @@ use crate::math::*;
 use crate::sense::{Class, Echo};
 use std::collections::BTreeMap;
 
+/// A radar detection that is not the standing world: where it seems to be, the direction it was
+/// seen in, and how fast it moves along that direction once the car's own motion is taken out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Doppler {
+    pub p: V2,
+    pub u: V2,
+    pub speed: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     pub id: u32,
@@ -15,14 +25,19 @@ pub struct Track {
     pub v: V2,
     /// Radius of the circle that covers what was seen of it.
     pub r: f32,
+    /// Half its length along the way it goes, and half its width, at the most seen so far.
+    pub hl: f32,
+    pub hw: f32,
     /// Scans it has been followed for, and the tick it was last seen.
     pub age: u32,
     pub seen: u32,
-    /// Scans in a row in which it was clearly moving.
+    /// Scans in a row in which it was clearly moving, and times the radar agreed.
     pub fast: u32,
-    /// Where it was first seen.
+    pub doppler: u32,
+    /// Once believed to be a road user, it stays one, also while it waits.
+    pub known: bool,
+    /// Where it was first seen, and whether that place has been seen empty since.
     born: V2,
-    /// True once the place it was first seen at has been seen empty again.
     vacated: bool,
 }
 
@@ -33,11 +48,18 @@ impl Track {
     /// along the wall as fast as the view opens up. Two things tell it from a road user. Its middle
     /// never shifts by more than its own size. And it never leaves anything behind: where a real
     /// mover was, there is nothing now.
-    pub fn moving(&self) -> bool {
+    fn convincing(&self) -> bool {
+        if self.doppler >= 2 && self.age >= 1 {
+            return true;
+        }
         let gone = self.p.dist(self.born);
         // The speed claimed must be the speed shown: distance covered over the time followed.
         let shown = gone / (self.age.max(1) as f32 * 0.1);
-        self.fast >= 3 && self.age >= 4 && self.vacated && gone > (1.25 * self.r).max(1.2) && shown > 0.4 * self.v.len()
+        self.fast >= 3 && self.age >= 4 && self.vacated && gone > (1.1 * self.r).max(1.0) && shown > 0.4 * self.v.len()
+    }
+
+    pub fn moving(&self) -> bool {
+        self.known && self.v.len() > 0.4
     }
 }
 
@@ -52,125 +74,134 @@ pub struct Tracker {
 struct Blob {
     p: V2,
     r: f32,
-    n: u32,
+    pts: Vec<V2>,
 }
 
 impl Tracker {
     /// Takes in one scan. Call before the scan is added to the grid, so that the grid still shows
     /// what the ground looked like a moment ago. `dt` is the time since the previous scan.
-    pub fn update(&mut self, echoes: &[Echo], pose: &Pose, grid: &Grid, tick: u32, dt: f32) {
+    pub fn update(&mut self, echoes: &[Echo], radar: &[Doppler], pose: &Pose, grid: &Grid, tick: u32, dt: f32) {
         let mut ops = 0u32;
         // Predict every track forward, and look at where each one started.
         for t in &mut self.tracks {
             t.p = t.p + t.v * dt;
-            if !t.vacated && t.p.dist(t.born) > t.r + 0.8 {
-                t.vacated = grid.ground(t.born) != Ground::Blocked && grid.last_seen(t.born) + 20 > tick;
+            if !t.vacated && t.p.dist(t.born) > t.r + 0.6 {
+                t.vacated = grid.ground(t.born) != Ground::Blocked && grid.last_low(t.born) + 20 > tick;
             }
         }
         // Echoes that stand up where there was nothing, or close to something already being followed.
-        let mut cells: BTreeMap<(i32, i32), (V2, u32, V2, V2)> = BTreeMap::new();
+        let mut cells: BTreeMap<(i32, i32), Vec<V2>> = BTreeMap::new();
         for e in echoes {
-            if e.class != Class::Thing || e.p.len() > 42.0 {
+            if e.class != Class::Thing || e.p.len() > 45.0 {
                 continue;
             }
             let p = pose.outward(e.p);
-            let fresh = grid.ground(p) != Ground::Blocked;
-            let followed = !fresh && self.tracks.iter().any(|t| t.fast >= 1 && t.p.dist(p) < t.r + 1.2);
+            let low = grid.last_low(p);
+            let fresh = grid.ground(p) != Ground::Blocked && low > 0 && low + 40 > tick;
+            let followed = !fresh && self.tracks.iter().any(|t| (t.known || t.fast >= 1) && t.p.dist(p) < t.r.min(4.0) + 1.0);
             ops += 10 + self.tracks.len() as u32 * 4;
-            if !fresh && !followed {
-                continue;
+            if fresh || followed {
+                cells.entry(((p.x / 1.0).floor() as i32, (p.y / 1.0).floor() as i32)).or_default().push(p);
             }
-            let key = ((p.x / 1.0).floor() as i32, (p.y / 1.0).floor() as i32);
-            let c = cells.entry(key).or_insert((V2::ZERO, 0, p, p));
-            c.0 = c.0 + p;
-            c.1 += 1;
-            c.2 = v2(c.2.x.min(p.x), c.2.y.min(p.y));
-            c.3 = v2(c.3.x.max(p.x), c.3.y.max(p.y));
         }
         // Join neighbouring cells into blobs.
         let keys: Vec<(i32, i32)> = cells.keys().copied().collect();
-        let mut label: BTreeMap<(i32, i32), usize> = BTreeMap::new();
-        let mut blobs: Vec<(V2, u32, V2, V2)> = Vec::new();
+        let mut taken: BTreeMap<(i32, i32), bool> = BTreeMap::new();
+        let mut blobs: Vec<Blob> = Vec::new();
         for k in &keys {
-            if label.contains_key(k) {
+            if taken.contains_key(k) {
                 continue;
             }
-            let id = blobs.len();
             let mut stack = vec![*k];
-            let mut acc = (V2::ZERO, 0u32, v2(f32::INFINITY, f32::INFINITY), v2(f32::NEG_INFINITY, f32::NEG_INFINITY));
-            label.insert(*k, id);
+            taken.insert(*k, true);
+            let mut pts = Vec::new();
             while let Some(c) = stack.pop() {
-                let cell = cells[&c];
-                acc.0 = acc.0 + cell.0;
-                acc.1 += cell.1;
-                acc.2 = v2(acc.2.x.min(cell.2.x), acc.2.y.min(cell.2.y));
-                acc.3 = v2(acc.3.x.max(cell.3.x), acc.3.y.max(cell.3.y));
+                pts.extend_from_slice(&cells[&c]);
                 for dx in -1..=1 {
                     for dy in -1..=1 {
                         let n = (c.0 + dx, c.1 + dy);
-                        if cells.contains_key(&n) && !label.contains_key(&n) {
-                            label.insert(n, id);
+                        if cells.contains_key(&n) && !taken.contains_key(&n) {
+                            taken.insert(n, true);
                             stack.push(n);
                         }
                     }
                 }
                 ops += 30;
             }
-            blobs.push(acc);
+            let (lo, hi) = pts.iter().fold((v2(f32::INFINITY, f32::INFINITY), v2(f32::NEG_INFINITY, f32::NEG_INFINITY)), |(a, b), p| (v2(a.x.min(p.x), a.y.min(p.y)), v2(b.x.max(p.x), b.y.max(p.y))));
+            let r = ((hi - lo).len() * 0.5).max(0.3);
+            // Two echoes at least, and not something the size of a house.
+            if pts.len() >= 2 && r < 4.8 {
+                blobs.push(Blob { p: (lo + hi) * 0.5, r, pts });
+            }
         }
-        let blobs: Vec<Blob> = blobs
-            .into_iter()
-            .filter(|b| b.1 >= 2)
-            .map(|b| {
-                let size = b.3 - b.2;
-                Blob { p: (b.2 + b.3) * 0.5, r: (size.len() * 0.5).max(0.3), n: b.1 }
-            })
-            // A wall that has just come into view is not a road user.
-            .filter(|b| b.r < 4.5)
-            .collect();
 
         // Match blobs to tracks, nearest first.
         let mut used = vec![false; blobs.len()];
         for t in &mut self.tracks {
-            let gate = 1.8 + t.v.len() * dt * 1.5 + t.r * 0.5;
+            let gate = 1.6 + t.v.len() * dt * 1.0 + t.r * 0.5 + if t.age < 2 { 0.8 } else { 0.0 };
             let mut best: Option<(f32, usize)> = None;
             for (i, b) in blobs.iter().enumerate() {
-                if used[i] {
-                    continue;
-                }
                 let d = b.p.dist(t.p);
-                if d < gate && best.map_or(true, |x| d < x.0) {
+                if !used[i] && d < gate && best.map_or(true, |x| d < x.0) {
                     best = Some((d, i));
                 }
             }
             ops += blobs.len() as u32 * 8;
-            if let Some((_, i)) = best {
-                used[i] = true;
-                let b = &blobs[i];
-                let res = b.p - t.p;
-                t.p = t.p + res * 0.6;
-                t.v = t.v + res * (0.25 / dt.max(0.05));
-                // A blob that changes size is mostly showing a different side of itself.
-                t.r = 0.7 * t.r + 0.3 * b.r;
-                t.age += 1;
-                t.seen = tick;
-                t.fast = if t.v.len() > 0.7 { t.fast + 1 } else { 0 };
-                let _ = b.n;
+            let Some((_, i)) = best else { continue };
+            used[i] = true;
+            let b = &blobs[i];
+            let res = b.p - t.p;
+            // The first scans say most about the speed.
+            let gain = (0.9 / (t.age as f32 + 1.0)).max(0.25);
+            t.p = t.p + res * 0.6;
+            t.v = t.v + res * (gain / dt.max(0.05));
+            for d in radar {
+                if d.p.dist(b.p) < b.r + 1.8 {
+                    t.v = t.v + d.u * (0.5 * (d.speed - t.v.dot(d.u)));
+                    t.doppler += 1;
+                    ops += 12;
+                }
             }
+            // A blob that changes size is mostly showing a different side of itself.
+            t.r = 0.7 * t.r + 0.3 * b.r;
+            if t.v.len() > 1.0 {
+                let u = t.v.norm();
+                let n = u.perp();
+                let span = |a: V2| b.pts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p.dot(a)), hi.max(p.dot(a))));
+                let (l, w) = (span(u), span(n));
+                t.hl = ((l.1 - l.0) * 0.5).max(t.hl * 0.98).clamp(0.3, 5.0);
+                t.hw = ((w.1 - w.0) * 0.5).max(t.hw * 0.98).clamp(0.3, 1.4);
+                ops += b.pts.len() as u32 * 8;
+            }
+            t.age += 1;
+            t.seen = tick;
+            t.fast = if t.v.len() > 0.7 { t.fast + 1 } else { 0 };
+            t.known |= t.convincing();
         }
         for (i, b) in blobs.iter().enumerate() {
             if !used[i] {
                 self.next += 1;
-                self.tracks.push(Track { id: self.next, p: b.p, v: V2::ZERO, r: b.r, age: 0, seen: tick, fast: 0, born: b.p, vacated: false });
+                let mut t = Track { id: self.next, p: b.p, v: V2::ZERO, r: b.r, hl: b.r.min(2.5), hw: b.r.min(1.0), age: 0, seen: tick, fast: 0, doppler: 0, known: false, born: b.p, vacated: false };
+                if let Some(d) = radar.iter().find(|d| d.p.dist(b.p) < b.r + 1.8) {
+                    t.v = d.u * d.speed;
+                    t.doppler = 1;
+                }
+                self.tracks.push(t);
             }
         }
         // What has not been seen for most of a second is let go.
-        self.tracks.retain(|t| tick.saturating_sub(t.seen) <= 14);
+        self.tracks.retain(|t| tick.saturating_sub(t.seen) <= if t.known { 14 } else { 5 });
         self.ops = ops;
     }
 
     pub fn movers(&self) -> impl Iterator<Item = &Track> {
         self.tracks.iter().filter(|t| t.moving())
+    }
+
+    /// True if a point belongs to something that is moving now.
+    pub fn owns(&self, p: V2) -> bool {
+        self.tracks.iter().any(|t| t.known && t.v.len() > 0.8 && t.p.dist(p) < t.r.min(4.0) + 0.6)
     }
 }
 
@@ -182,9 +213,9 @@ mod tests {
         (0..6).map(|i| Echo { p: p + v2(0.2 * (i % 3) as f32, 0.3 * (i / 3) as f32), h: 1.0, class: Class::Thing, beam: 0, src: 0 }).collect()
     }
 
-    /// A wall far behind everything, so that beams pass through the space in front of it.
+    /// Something low far behind everything, so that low beams pass through the space in front of it.
     fn backdrop() -> Vec<Echo> {
-        (0..120).map(|i| Echo { p: v2(34.0, -15.0 + 0.25 * i as f32), h: 2.0, class: Class::Thing, beam: 0, src: 0 }).collect()
+        (0..120).map(|i| Echo { p: v2(34.0, -15.0 + 0.25 * i as f32), h: 0.5, class: Class::Thing, beam: 0, src: 0 }).collect()
     }
 
     #[test]
@@ -192,12 +223,13 @@ mod tests {
         let mut grid = Grid::new(V2::ZERO);
         let mut tr = Tracker::default();
         let pose = Pose::default();
-        for k in 0..14u32 {
+        for k in 0..16u32 {
             let p = v2(20.0 - 0.6 * k as f32, 4.0);
-            let mut scan = blob_at(p);
+            // The first scans only show the empty road.
+            let mut scan = if k < 2 { vec![] } else { blob_at(p) };
             scan.extend(backdrop());
             let tick = 1000 + k * 2;
-            tr.update(&scan, &pose, &grid, tick, 0.1);
+            tr.update(&scan, &[], &pose, &grid, tick, 0.1);
             grid.take(&scan, &pose, &[V2::ZERO], tick);
             grid.measure();
         }
@@ -216,7 +248,7 @@ mod tests {
             let seen_to = 8.0 + k as f32;
             let scan: Vec<Echo> = (0..((seen_to - 8.0) / 0.25) as usize + 4).map(|i| Echo { p: v2(8.0 + 0.25 * i as f32, 6.0), h: 2.0, class: Class::Thing, beam: 0, src: 0 }).collect();
             let tick = 1000 + k * 2;
-            tr.update(&scan, &pose, &grid, tick, 0.1);
+            tr.update(&scan, &[], &pose, &grid, tick, 0.1);
             grid.take(&scan, &pose, &[V2::ZERO], tick);
             grid.measure();
             assert_eq!(tr.movers().count(), 0, "scan {k}: {:?}", tr.tracks);
@@ -229,7 +261,7 @@ mod tests {
         let mut tr = Tracker::default();
         let pose = Pose::default();
         for k in 0..12 {
-            tr.update(&blob_at(v2(10.0, -3.0)), &pose, &grid, k * 2, 0.1);
+            tr.update(&blob_at(v2(10.0, -3.0)), &[], &pose, &grid, k * 2, 0.1);
         }
         assert_eq!(tr.movers().count(), 0);
     }
@@ -242,21 +274,44 @@ mod tests {
         for k in 0..12 {
             let pose = Pose { p: v2(0.8 * k as f32, 0.0), th: 0.0 };
             let post = pose.inward(v2(15.0, 3.0));
-            tr.update(&blob_at(post), &pose, &grid, k * 2, 0.1);
+            tr.update(&blob_at(post), &[], &pose, &grid, k * 2, 0.1);
         }
         assert_eq!(tr.movers().count(), 0);
     }
 
     #[test]
     fn what_is_gone_is_let_go() {
-        let grid = Grid::new(V2::ZERO);
+        let mut grid = Grid::new(V2::ZERO);
+        grid.take(&backdrop(), &Pose::default(), &[V2::ZERO], 998);
         let mut tr = Tracker::default();
         let pose = Pose::default();
-        tr.update(&blob_at(v2(10.0, 0.0)), &pose, &grid, 0, 0.1);
+        tr.update(&blob_at(v2(10.0, 0.0)), &[], &pose, &grid, 1000, 0.1);
         assert_eq!(tr.tracks.len(), 1);
         for k in 1..12 {
-            tr.update(&[], &pose, &grid, k * 2, 0.1);
+            tr.update(&[], &[], &pose, &grid, 1000 + k * 2, 0.1);
         }
         assert!(tr.tracks.is_empty());
+    }
+
+    #[test]
+    fn the_radar_settles_it_in_two_scans() {
+        let mut grid = Grid::new(V2::ZERO);
+        let mut tr = Tracker::default();
+        let pose = Pose::default();
+        for k in 0..6u32 {
+            let p = v2(24.0 - 1.2 * k as f32, 0.0);
+            let mut scan = blob_at(p);
+            scan.extend(backdrop());
+            let tick = 1000 + k * 2;
+            // The first scans only show the empty road.
+            let scan = if k < 3 { backdrop() } else { scan };
+            let radar = if k < 3 { vec![] } else { vec![Doppler { p, u: v2(1.0, 0.0), speed: -12.0 }] };
+            tr.update(&scan, &radar, &pose, &grid, tick, 0.1);
+            grid.take(&scan, &pose, &[V2::ZERO], tick);
+            grid.measure();
+        }
+        let m: Vec<&Track> = tr.movers().collect();
+        assert_eq!(m.len(), 1, "tracks {:?}", tr.tracks);
+        assert!((m[0].v.x + 12.0).abs() < 1.5, "velocity {:?}", m[0].v);
     }
 }

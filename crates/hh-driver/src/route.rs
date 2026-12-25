@@ -206,9 +206,12 @@ pub fn plan(q: &Ask) -> Route {
             let four = [i0, i0 + 1, i0 + SIZE, i0 + SIZE + 1];
             let c = four.iter().map(|i| g.clearance_cell(*i)).fold(f32::INFINITY, f32::min);
             let ct = four.iter().map(|i| g.clearance_thing_cell(*i)).fold(f32::INFINITY, f32::min);
-            if c < q.wheel + 0.25 || ct < q.half + 0.25 {
+            // Too narrow for the bodywork or the wheels, margins gone: no way. Narrower than one
+            // would like: a way, but a dear one.
+            if c < q.wheel - 0.1 || ct < q.half - 0.1 {
                 continue;
             }
+            let squeeze = c < q.wheel + 0.25 || ct < q.half + 0.25;
             // What has never been looked at is not a way. It may be the inside of a building.
             let mut road = false;
             let mut seen = false;
@@ -228,7 +231,7 @@ pub fn plan(q: &Ask) -> Route {
             // Staying well clear of things is cheaper than squeezing past them, and ground that has
             // been seen to be road is cheaper than ground a beam merely passed over.
             let tight = ((3.0 - c) / 3.0).max(0.0);
-            cost[cy * N + cx] = (10.0 + 40.0 * tight * tight + if road { 0.0 } else { 25.0 }) as u16;
+            cost[cy * N + cx] = (10.0 + 40.0 * tight * tight + if road { 0.0 } else { 25.0 } + if squeeze { 90.0 } else { 0.0 }) as u16;
             known[cy * N + cx] = road;
         }
     }
@@ -262,7 +265,7 @@ pub fn plan(q: &Ask) -> Route {
     let s = sy * N + sx;
     best[s] = 0;
     heap.push(Reverse((0, s as u32)));
-    let reach = (45.0 / STEP * 10.0) as u32 * 3;
+    let reach = (45.0 / STEP * 10.0) as u32 * 5;
     let dirs: [(i32, i32, u32); 8] = [(1, 0, 10), (-1, 0, 10), (0, 1, 10), (0, -1, 10), (1, 1, 14), (1, -1, 14), (-1, 1, 14), (-1, -1, 14)];
     while let Some(Reverse((d, i))) = heap.pop() {
         let i = i as usize;
@@ -458,25 +461,65 @@ pub fn plan(q: &Ask) -> Route {
     let mut shift = vec![0.0f32; n];
     // The right-hand normal at each point, from the path as it is before anything is moved.
     let rights: Vec<V2> = (0..n).map(|k| -(pts[(k + 1).min(n - 1)] - pts[k.saturating_sub(1)]).norm().perp()).collect();
+    // Where the right-hand and left-hand edges are, and whether the right one stands up. An edge
+    // counts for some way before and after it: a gap between two parked cars is not a lane.
+    let raw: Vec<(f32, bool, f32)> = (0..n)
+        .map(|k| {
+            let (dr, upright) = g.probe_kind(pts[k], rights[k], 7.0);
+            (dr, upright, g.probe(pts[k], -rights[k], 7.0))
+        })
+        .collect();
+    ops += n as u32 * 80;
+    let mut wants: Vec<Option<f32>> = vec![None; n];
     for k in 0..n {
-        let right = rights[k];
-        let (dr, upright) = g.probe_kind(pts[k], right, 7.0);
-        let dl = g.probe(pts[k], -right, 7.0);
+        let near = |r: usize| k.saturating_sub(r)..(k + r + 1).min(n);
+        // Only along a stretch that runs the same way: round a corner the edges are other edges.
+        let along = |j: usize| rights[j].dot(rights[k]) > 0.96;
+        let (mut dr, mut upright) = (7.0f32, false);
+        for j in near(9).filter(|j| along(*j)) {
+            if raw[j].0 < dr {
+                (dr, upright) = (raw[j].0, raw[j].1);
+            }
+        }
+        let dl = near(4).filter(|j| along(*j)).map(|j| raw[j].2).fold(7.0f32, f32::min);
         let want = if upright { q.half + 0.75 } else { q.wheel + 0.8 };
-        shift[k] = if dr < 7.0 && dl < 7.0 {
-            if dr + dl >= 4.0 * q.half + 1.6 {
+        wants[k] = if dr < 7.0 && dl < 7.0 {
+            Some(if dr + dl >= 4.0 * q.half + 1.0 {
                 // Room for two: take the right-hand half.
                 dr - want
             } else {
                 // Room for one: take the middle.
-                (dr - dl) * 0.5
-            }
+                (raw[k].0.min(7.0) - dl) * 0.5
+            })
         } else if dr < 7.0 {
-            (dr - want).max(-1.0)
+            Some((dr - want).max(-1.0))
         } else {
-            0.0
+            None
         };
-        ops += 60;
+    }
+    // Across an opening there is no edge to go by. Carry the line across from one side to the other.
+    let mut last: Option<usize> = None;
+    for k in 0..n {
+        if let Some(w) = wants[k] {
+            shift[k] = w;
+            if let Some(l) = last {
+                for j in l + 1..k {
+                    let t = (j - l) as f32 / (k - l) as f32;
+                    // Only as far as the line means anything there: a turn starts it afresh.
+                    shift[j] = if rights[l].dot(rights[k]) > 0.96 { shift[l] * (1.0 - t) + w * t } else { shift[l] * (1.0 - 2.0 * t).max(0.0) + w * (2.0 * t - 1.0).max(0.0) };
+                }
+            } else {
+                for j in 0..k {
+                    shift[j] = w * (1.0 - (k - j) as f32 / 8.0).max(0.0);
+                }
+            }
+            last = Some(k);
+        }
+    }
+    if let Some(l) = last {
+        for j in l + 1..n {
+            shift[j] = shift[l] * (1.0 - (j - l) as f32 / 8.0).max(0.0);
+        }
     }
     // A sideways move takes room: smooth it along the route.
     for _ in 0..2 {

@@ -1064,7 +1064,8 @@ impl Contact {
         let cap = if c.k.curvature_max > 0.0 { c.k.curvature_max * 0.9 } else { self.rough_curv * 0.8 };
         let curv = want_curv.clamp(-cap, cap);
         let stop = o.v.abs() * (c.k.brake_dead + 0.3) + o.v * o.v / (2.0 * c.k.decel_sure().max(0.8)) + 1.2;
-        if o.v.abs() > 0.05 && too_close(&c.s.echoes, &b, o.v, curv, stop) || o.standing() && too_close(&c.s.echoes, &b, 0.5, curv, 1.5) {
+        let turn = (curv / cap.max(0.01)).clamp(-1.0, 1.0);
+        if o.v.abs() > 0.05 && too_close(&c.s.echoes, &b, o.v, turn, stop) || o.standing() && too_close(&c.s.echoes, &b, 0.5, turn, 1.5) {
             if !o.standing() {
                 return (Phase::Move(m), Act::brake(0.6));
             }

@@ -10,6 +10,7 @@ pub mod contact;
 pub mod drive;
 pub mod futures;
 pub mod grid;
+pub mod hidden;
 pub mod know;
 pub mod math;
 pub mod odom;
@@ -165,7 +166,11 @@ impl Driver {
 
         // The local picture is kept from the first moment, so that it is there when driving starts.
         if !self.contact.at_rest() {
-            self.drive.see(&self.senses, &self.odo, tick);
+            self.drive.see(&self.senses, &self.odo, frame, tick);
+            if self.senses.new_scan && !self.contact.done() {
+                // First contact judges by echoes. Let it also have those the sensor has lost sight of.
+                self.senses.echoes.extend(self.drive.near.echoes(&self.odo.pose));
+            }
         }
 
         let act = if self.contact.done() {

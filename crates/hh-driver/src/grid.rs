@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const CELL: f32 = 0.4;
 pub const SIZE: usize = 180;
 const HALF: f32 = SIZE as f32 * CELL * 0.5;
+/// A beam lower than this would have hit a parked car's bonnet or a small child.
+const LOW: f32 = 0.85;
 /// Distances are stored in tenths of a metre and stop counting here.
 const FAR: u8 = 80;
 
@@ -23,6 +25,11 @@ pub struct Grid {
     road: Vec<u8>,
     /// Tick at which a beam last passed through the cell without hitting anything. Zero is never.
     seen: Vec<u32>,
+    /// Tick at which a beam last passed through low enough that anything standing there would have
+    /// stopped it.
+    low: Vec<u32>,
+    /// Height of each lidar above the road. Set by whoever knows the mounts; 0.5 m if not given.
+    pub heights: Vec<f32>,
     /// Distance to the nearest blocked cell, tenths of a metre.
     dist: Vec<u8>,
     /// Distance to the nearest cell that holds something standing up, kerbs not counted.
@@ -55,6 +62,13 @@ impl Near {
             }
         }
         self.pts.retain(|_, (p, _, t)| p.dist(pose.p) < Self::REACH + 2.0 && tick.saturating_sub(*t) < 400 && g.at(*p).map_or(false, |i| g.blocked_cell(i)));
+    }
+
+    /// What is remembered, as echoes in the vehicle frame. Close to the car a roof lidar looks over
+    /// the top of low things: a crate seen from six metres is out of sight at two, and still there.
+    pub fn echoes(&self, pose: &Pose) -> impl Iterator<Item = Echo> + '_ {
+        let pose = *pose;
+        self.pts.values().map(move |(p, stands, _)| Echo { p: pose.inward(*p), h: if *stands { 0.5 } else { 0.12 }, class: if *stands { Class::Thing } else { Class::Kerb }, beam: u32::MAX, src: u8::MAX })
     }
 
     pub fn len(&self) -> usize {
@@ -104,7 +118,7 @@ pub enum Ground {
 impl Grid {
     pub fn new(centre: V2) -> Grid {
         let n = SIZE * SIZE;
-        Grid { origin: centre - v2(HALF, HALF), thing: vec![0; n], kerb: vec![0; n], road: vec![0; n], seen: vec![0; n], dist: vec![FAR; n], dist_thing: vec![FAR; n], looked: BTreeSet::new(), ops: 0 }
+        Grid { origin: centre - v2(HALF, HALF), thing: vec![0; n], kerb: vec![0; n], road: vec![0; n], seen: vec![0; n], low: vec![0; n], heights: Vec::new(), dist: vec![FAR; n], dist_thing: vec![FAR; n], looked: BTreeSet::new(), ops: 0 }
     }
 
     pub fn cell_of(&self, p: V2) -> Option<(usize, usize)> {
@@ -189,6 +203,11 @@ impl Grid {
         false
     }
 
+    /// Tick at which a low beam last went through the cell under a point. Zero is never.
+    pub fn last_low(&self, p: V2) -> u32 {
+        self.at(p).map_or(0, |i| self.low[i])
+    }
+
     /// Tick at which the cell under a point was last seen empty. Zero is never.
     pub fn last_seen(&self, p: V2) -> u32 {
         self.at(p).map_or(0, |i| self.seen[i])
@@ -246,20 +265,22 @@ impl Grid {
         self.road = shift(&self.road, 0);
         self.dist = shift(&self.dist, FAR);
         self.dist_thing = shift(&self.dist_thing, FAR);
-        let mut seen = vec![0u32; self.seen.len()];
-        for y in 0..n {
-            let oy = y + sy;
-            if oy < 0 || oy >= n {
-                continue;
-            }
-            for x in 0..n {
-                let ox = x + sx;
-                if ox >= 0 && ox < n {
-                    seen[(y * n + x) as usize] = self.seen[(oy * n + ox) as usize];
+        for field in [&mut self.seen, &mut self.low] {
+            let mut out = vec![0u32; field.len()];
+            for y in 0..n {
+                let oy = y + sy;
+                if oy < 0 || oy >= n {
+                    continue;
+                }
+                for x in 0..n {
+                    let ox = x + sx;
+                    if ox >= 0 && ox < n {
+                        out[(y * n + x) as usize] = field[(oy * n + ox) as usize];
+                    }
                 }
             }
+            *field = out;
         }
-        self.seen = seen;
         self.origin = self.origin + v2(sx as f32 * CELL, sy as f32 * CELL);
     }
 
@@ -270,43 +291,31 @@ impl Grid {
         for e in echoes {
             let from = pose.outward(eyes.get(e.src as usize).copied().unwrap_or(V2::ZERO));
             let p = pose.outward(e.p);
-            // Everything between the sensor and a thing that stands up has been seen through.
-            if e.class == Class::Thing {
-                let d = p - from;
-                let len = d.len();
-                let steps = (len / CELL) as usize;
-                if steps > 1 {
-                    let step = d * (1.0 / steps as f32);
-                    let mut q = from;
-                    for _ in 0..steps - 1 {
-                        q = q + step;
-                        if let Some(i) = self.at(q) {
-                            self.seen[i] = tick;
+            // Everything between the sensor and what the beam hit has been looked over. Where the
+            // beam was also low, nothing can be standing there.
+            let z0 = self.heights.get(e.src as usize).copied().unwrap_or(0.5);
+            let thing = e.class == Class::Thing;
+            let d = p - from;
+            let len = d.len();
+            let steps = (len / CELL) as usize;
+            if steps > 1 {
+                let step = d * (1.0 / steps as f32);
+                let mut q = from;
+                for k in 1..steps {
+                    q = q + step;
+                    let z = z0 + (e.h - z0) * k as f32 / steps as f32;
+                    if !thing && z > LOW {
+                        continue;
+                    }
+                    if let Some(i) = self.at(q) {
+                        self.seen[i] = tick;
+                        if z <= LOW {
+                            self.low[i] = tick;
                             self.thing[i] = self.thing[i].saturating_sub(1);
                         }
                     }
-                    ops += steps as u32 * 6;
                 }
-            }
-            // A beam that comes down to the ground has passed over everything on its way. Along its
-            // last stretch it was low enough that anything the size of a road user would have
-            // stopped it.
-            if e.class != Class::Thing && e.h < 0.5 {
-                let d = p - from;
-                let len = d.len();
-                let steps = (len * 0.4 / CELL) as usize;
-                if steps > 1 && len > 2.0 {
-                    let step = d * (0.4 / steps as f32);
-                    let mut q = from + d * 0.6;
-                    for _ in 0..steps - 1 {
-                        q = q + step;
-                        if let Some(i) = self.at(q) {
-                            self.seen[i] = tick;
-                            self.thing[i] = self.thing[i].saturating_sub(1);
-                        }
-                    }
-                    ops += steps as u32 * 6;
-                }
+                ops += steps as u32 * 8;
             }
             let Some(i) = self.at(p) else { continue };
             ops += 8;

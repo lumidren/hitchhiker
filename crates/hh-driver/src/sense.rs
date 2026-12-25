@@ -783,6 +783,8 @@ impl Wheel {
 pub struct Senses {
     pub ix: Streams,
     pub lidars: Vec<Lidar>,
+    /// Where each radar is believed to be, in the order of `ix.radars`.
+    pub radar_mounts: Vec<MountBelief>,
     pub wheels: Vec<Wheel>,
     pub motion: Option<Motion>,
     pub lean: Lean,
@@ -801,7 +803,8 @@ impl Senses {
         let lidars = ix.lidars.iter().filter_map(|i| Lidar::new(*i, &told.streams[*i].ty, belief(*i))).collect();
         let wheels = ix.wheels.iter().map(|i| Wheel::new(*i, told.streams[*i].mount.as_ref().map(|m| v2(m.pos[0], m.pos[1])))).collect();
         let motion = ix.motion.map(|i| Motion::new(i, told.streams[i].mount.as_ref().map(|m| M3::from_ypr(m.yaw, m.pitch, m.roll))));
-        Senses { ix, lidars, wheels, motion, lean: Lean::default(), echoes: Vec::new(), new_scan: false, tick: 0 }
+        let radar_mounts = ix.radars.iter().map(|i| belief(*i)).collect();
+        Senses { ix, lidars, radar_mounts, wheels, motion, lean: Lean::default(), echoes: Vec::new(), new_scan: false, tick: 0 }
     }
 
     /// Takes in one frame. `at_rest` says the vehicle is known to stand still. `learn_body` says it
@@ -933,6 +936,11 @@ impl Senses {
                 }
             }
         }
+    }
+
+    /// Radars whose place in the car is known: stream number and mount.
+    pub fn radars(&self) -> impl Iterator<Item = (usize, &MountBelief)> {
+        self.ix.radars.iter().copied().zip(self.radar_mounts.iter()).filter(|(_, m)| m.known())
     }
 
     /// Largest number of ticks any wheel counted this frame.

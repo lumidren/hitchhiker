@@ -57,6 +57,8 @@ pub enum Cap {
     Sight(f32),
     /// Grip that has not been confirmed lately.
     Grip,
+    /// Edging out past a blind corner.
+    Blind,
     /// Sensors lost.
     Degraded,
 }
@@ -97,7 +99,11 @@ pub struct Mover {
     pub id: u32,
     pub p: V2,
     pub v: V2,
-    pub r: f32,
+    /// Half its length along the way it is going, and half its width.
+    pub hl: f32,
+    pub hw: f32,
+    /// True if nobody has seen it: traffic that may be coming where the view is blocked.
+    pub hidden: bool,
 }
 
 /// Something that might come out of a blind spot: where from, and how fast it is assumed to move.
@@ -478,6 +484,22 @@ fn gap(c: V2, h: f32, body: &Outline, q: V2, r: f32) -> f32 {
     dx.hypot(dy) - r
 }
 
+/// Smallest gap between the car's outline and a mover that has got to `q`: the mover is a row of
+/// discs along the way it is going.
+fn gap_to(c: V2, h: f32, body: &Outline, m: &Mover, q: V2) -> f32 {
+    let far = q.dist(c) - (body.front.max(-body.rear) + body.half + m.hl + m.hw);
+    if far > 1.5 {
+        return far;
+    }
+    let u = if m.v.len2() > 0.04 { m.v.norm() } else { V2::from_angle(h) };
+    let reach = (m.hl - m.hw).max(0.0);
+    let mut g = gap(c, h, body, q, m.hw);
+    if reach > 0.3 {
+        g = g.min(gap(c, h, body, q + u * reach, m.hw)).min(gap(c, h, body, q - u * reach, m.hw));
+    }
+    g
+}
+
 /// The acceleration a profile asks for, given where the car is on the path.
 fn ask(profile: Profile, p: &Path, s: f32, v: f32, lim: &Limits) -> f32 {
     // Look ahead by the dead time: the pedal that is pushed now acts later.
@@ -525,9 +547,10 @@ fn play(profile: Profile, p: &Path, w: &Want, ops: &mut Ops) -> Played {
         let (c, h) = pose_at(p, s);
         let t = k as f32 * DT;
         for m in w.movers {
-            // Most road users carry on. Some stop dead.
-            for (mode, weight) in [(0u8, 0.8f32), (1, 0.2)] {
-                let g = gap(c, h, &w.body, mover_at(m, mode, t), m.r);
+            // Most road users carry on. Some stop dead. Hidden ones are only a possibility.
+            let worlds: &[(u8, f32)] = if m.hidden { &[(0, 0.15)] } else { &[(0, 0.8), (1, 0.2)] };
+            for (mode, weight) in worlds.iter().copied() {
+                let g = gap_to(c, h, &w.body, m, mover_at(m, mode, t));
                 if g < 0.3 && v > 0.3 {
                     let add = weight * (1.0 + v);
                     if add > out.hit {
@@ -581,8 +604,8 @@ fn escape(first: f32, p: &Path, w: &Want, ops: &mut Ops) -> Block {
         }
         let (c, h) = pose_at(p, s);
         for m in w.movers {
-            for mode in 0..2u8 {
-                if gap(c, h, &w.body, mover_at(m, mode, t), m.r) < 0.25 {
+            for mode in 0..if m.hidden { 1 } else { 2u8 } {
+                if gap_to(c, h, &w.body, m, mover_at(m, mode, t)) < 0.25 {
                     ops.spend(k * (30 + w.movers.len() as u32 * 60));
                     return Block::Mover(m.id);
                 }
@@ -603,6 +626,38 @@ fn escape(first: f32, p: &Path, w: &Want, ops: &mut Ops) -> Block {
     Block::None
 }
 
+/// The other way out: driving on. True if carrying on with this profile clears everything that
+/// moves, whatever it does, for as far ahead as is looked. Crossing in front of someone is safe in
+/// either of two ways, stopping short or being gone, and only one of them has to work.
+fn clears(profile: Profile, p: &Path, w: &Want, ops: &mut Ops) -> bool {
+    let lim = &w.lim;
+    let (mut s, mut v, mut a) = (0.0f32, w.v, w.a_now);
+    let lag = (DT / lim.dead_worst.max(DT)).min(1.0);
+    let steps = (HORIZON / DT) as usize;
+    let free = p.free as f32 * DS;
+    ops.spend(steps as u32 * (26 + w.movers.len() as u32 * 60));
+    for k in 1..=steps {
+        let cmd = ask(profile, p, s, v, lim);
+        // Pulling away may turn out weaker than believed.
+        a += (cmd.min(cmd * 0.8) - a) * lag;
+        v = (v + a * DT).max(0.0);
+        s += v * DT;
+        if p.free < p.pts.len() && s > free - 1.0 {
+            return false;
+        }
+        let (c, h) = pose_at(p, s);
+        let t = k as f32 * DT;
+        for m in w.movers {
+            for mode in 0..if m.hidden { 1 } else { 2u8 } {
+                if gap_to(c, h, &w.body, m, mover_at(m, mode, t)) < 0.6 {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 fn describe(block: Block, w: &Want) -> Reason {
     match block {
         Block::None => Reason::Cruise,
@@ -610,7 +665,11 @@ fn describe(block: Block, w: &Want) -> Reason {
         Block::Mover(id) => match w.movers.iter().find(|m| m.id == id) {
             Some(m) => {
                 let rel = w.pose.inward(m.p);
-                Reason::Yield { id, bearing: rel.angle(), dist: rel.len() }
+                if m.hidden {
+                    Reason::Hidden { id, kind: 2, bearing: rel.angle(), dist: rel.len() }
+                } else {
+                    Reason::Yield { id, bearing: rel.angle(), dist: rel.len() }
+                }
             }
             None => Reason::Cruise,
         },
@@ -677,7 +736,10 @@ pub fn decide(w: &Want) -> Decision {
             }
             tried += 1;
             let played = play(profile, p, w, &mut ops);
-            let block = escape(played.first, p, w, &mut ops);
+            let mut block = escape(played.first, p, w, &mut ops);
+            if matches!(block, Block::Mover(_)) && profile == Profile::Go && w.v > 0.5 && w.ghosts.is_empty() && ops.can(per_option) && clears(profile, p, w, &mut ops) {
+                block = Block::None;
+            }
             if block != Block::None {
                 if pi == 0 && profile == Profile::Go {
                     held_by = block;
@@ -844,10 +906,19 @@ mod tests {
         let g = road_grid(60.0);
         let r = straight_route(50);
         // Coming from the right on a course that crosses 18 m ahead in two seconds.
-        let m = [Mover { id: 7, p: v2(18.0, -14.0), v: v2(0.0, 7.0), r: 1.2 }];
+        let m = [Mover { id: 7, p: v2(18.0, -14.0), v: v2(0.0, 7.0), hl: 2.2, hw: 0.9, hidden: false }];
         let d = decide(&Want { route: &r, pose: Pose::default(), v: 9.0, a_now: 0.0, grid: &g, near: &Near::default(), movers: &m, ghosts: &[], lim: limits(), body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
         assert!(d.accel < 0.0, "accel {} reason {:?}", d.accel, d.reason);
         assert!(matches!(d.reason, Reason::Yield { id: 7, .. }), "reason {:?}", d.reason);
+    }
+
+    #[test]
+    fn oncoming_traffic_in_its_own_lane_is_not_given_way_to() {
+        let g = road_grid(60.0);
+        let r = straight_route(50);
+        let m = [Mover { id: 3, p: v2(30.0, 3.4), v: v2(-9.0, 0.0), hl: 2.2, hw: 0.9, hidden: false }];
+        let d = decide(&Want { route: &r, pose: Pose::default(), v: 7.0, a_now: 0.0, grid: &g, near: &Near::default(), movers: &m, ghosts: &[], lim: limits(), body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
+        assert!(d.accel > 0.3 && d.offset.abs() < 1.0, "accel {} offset {} reason {:?}", d.accel, d.offset, d.reason);
     }
 
     #[test]
@@ -870,7 +941,7 @@ mod tests {
     fn the_budget_holds_however_much_is_going_on() {
         let g = road_grid(60.0);
         let r = straight_route(50);
-        let movers: Vec<Mover> = (0..40).map(|i| Mover { id: i, p: v2(10.0 + i as f32, 8.0 + (i % 5) as f32), v: v2(-3.0, -1.0), r: 1.0 }).collect();
+        let movers: Vec<Mover> = (0..40).map(|i| Mover { id: i, p: v2(10.0 + i as f32, 8.0 + (i % 5) as f32), v: v2(-3.0, -1.0), hl: 1.0, hw: 1.0, hidden: false }).collect();
         let ghosts: Vec<Ghost> = (0..40).map(|i| Ghost { id: i, p: v2(5.0 + i as f32, -4.0), speed: 2.0, r: 0.3, kind: 0, caution: 0.3 }).collect();
         let d = decide(&Want { route: &r, pose: Pose::default(), v: 8.0, a_now: 0.0, grid: &g, near: &Near::default(), movers: &movers, ghosts: &ghosts, lim: limits(), body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
         assert!(d.ops.used <= BUDGET, "used {}", d.ops.used);

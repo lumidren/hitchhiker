@@ -9,9 +9,13 @@ use crate::know::Knowledge;
 use crate::math::*;
 use crate::odom::Odo;
 use crate::route::{self, Crumbs, Ends, Route};
-use crate::sense::Senses;
-use crate::tracks::Tracker;
-use hh_link::{SafetyReport, Told, TICK_S};
+use crate::hidden::{self, View};
+use crate::sense::{Class, Senses};
+use crate::tracks::{Doppler, Tracker};
+use hh_link::{Frame, SafetyReport, Sample, Told, TICK_S};
+
+/// Speed for edging out where the view is blocked, m/s.
+const CRAWL: f32 = 1.2;
 
 /// One entry of the log of decisions: when, why, how fast.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +34,13 @@ pub struct Drive {
     pub grid: Grid,
     pub near: Near,
     pub tracker: Tracker,
+    pub view: View,
+    /// Traffic assumed to be coming where the car cannot see.
+    pub unseen: Vec<Mover>,
+    /// Ticks spent waiting for something nobody has seen.
+    held: u32,
+    /// Ticks left of edging out past a blind corner.
+    crawl: u32,
     pub route: Route,
     pub crumbs: Crumbs,
     pub ends: Ends,
@@ -69,6 +80,10 @@ impl Drive {
             grid: Grid::new(V2::ZERO),
             near: Near::default(),
             tracker: Tracker::default(),
+            view: View::default(),
+            unseen: Vec::new(),
+            held: 0,
+            crawl: 0,
             route: Route::default(),
             crumbs: Crumbs::default(),
             ends: Ends::default(),
@@ -95,17 +110,50 @@ impl Drive {
     }
 
     /// Keeps the local picture up to date. Runs every frame, also while the car is being met.
-    pub fn see(&mut self, s: &Senses, o: &Odo, tick: u32) {
+    pub fn see(&mut self, s: &Senses, o: &Odo, frame: &Frame, tick: u32) {
         if !s.new_scan {
             return;
         }
         self.grid.follow(o.pose.p);
         let eyes: Vec<V2> = s.lidars.iter().map(|l| v2(l.mount.pos[0], l.mount.pos[1])).collect();
-        self.tracker.update(&s.echoes, &o.pose, &self.grid, tick, 2.0 * TICK_S);
-        self.grid.take(&s.echoes, &o.pose, &eyes, tick);
+        self.grid.heights = s.lidars.iter().map(|l| l.mount.pos[2]).collect();
+        let moving = self.radar(s, o, frame);
+        self.tracker.update(&s.echoes, &moving, &o.pose, &self.grid, tick, 2.0 * TICK_S);
+        // What moves is followed as a mover. It must not also be drawn as a wall.
+        let mut echoes = s.echoes.clone();
+        for e in echoes.iter_mut().filter(|e| e.class == Class::Thing) {
+            if self.tracker.owns(o.pose.outward(e.p)) {
+                e.class = Class::Far;
+            }
+        }
+        self.grid.take(&echoes, &o.pose, &eyes, tick);
         self.grid.measure();
-        self.near.take(&s.echoes, &o.pose, &self.grid, tick);
+        self.near.take(&echoes, &o.pose, &self.grid, tick);
+        // The highest lidar has the best view.
+        if let Some(top) = (0..s.lidars.len()).filter(|i| s.lidars[*i].silent < 6).max_by(|a, b| self.grid.heights[*a].total_cmp(&self.grid.heights[*b])) {
+            self.view.take(&s.echoes, &o.pose, eyes[top], top as u8);
+        }
         self.see_ops_peak = self.see_ops_peak.max(self.grid.ops + self.tracker.ops);
+    }
+
+    /// Radar echoes that do not fit the standing world: their range changes by more than the car's
+    /// own motion explains.
+    fn radar(&self, s: &Senses, o: &Odo, frame: &Frame) -> Vec<Doppler> {
+        let mut out = Vec::new();
+        for (i, m) in s.radars() {
+            let Some(Sample::Radar(dets)) = frame.samples.get(i) else { continue };
+            let at = v2(m.pos[0], m.pos[1]);
+            // Velocity of the sensor itself, vehicle frame.
+            let vs = v2(o.v - o.w * at.y, o.w * at.x);
+            for d in dets {
+                let u = V2::from_angle(m.yaw() + d.bearing);
+                let speed = d.speed + vs.dot(u);
+                if speed.abs() > 1.0 && d.snr > 8.0 {
+                    out.push(Doppler { p: o.pose.outward(at + u * d.range), u: u.rot(o.pose.th), speed });
+                }
+            }
+        }
+        out
     }
 
     fn limits(&mut self, k: &Knowledge, o: &Odo, safety: &SafetyReport, told: &Told) -> Limits {
@@ -266,8 +314,28 @@ impl Drive {
 
         // Decide ten times a second.
         if tick % 2 == 0 || self.decision.is_none() {
-            let lim = self.limits(k, o, safety, told);
-            let movers: Vec<Mover> = self.tracker.movers().map(|t| Mover { id: t.id, p: t.p, v: t.v, r: t.r }).collect();
+            let mut lim = self.limits(k, o, safety, told);
+            let mut movers: Vec<Mover> = self.tracker.movers().map(|t| Mover { id: t.id, p: t.p, v: t.v, hl: t.hl, hw: t.hw, hidden: false }).collect();
+            // Nearest first, so that a budget that runs short is spent on what matters.
+            movers.sort_by(|a, b| a.p.dist(o.pose.p).total_cmp(&b.p.dist(o.pose.p)));
+            movers.truncate(8);
+            // Traffic nobody has seen. Waiting at a blind corner does not open the view. After a few
+            // seconds in which nothing came the car edges out at a crawl, as a person does, so that
+            // it can see and be seen.
+            let held = matches!(self.decision.as_ref().map(|d| d.reason), Some(Reason::Hidden { .. })) && o.v < 0.5;
+            self.held = if held { self.held + 2 } else { self.held.saturating_sub(1) };
+            if self.held > 80 {
+                self.held = 0;
+                self.crawl = 80;
+            }
+            self.crawl = self.crawl.saturating_sub(2);
+            let (s0, _) = self.route.project(o.pose.p);
+            self.unseen = if self.crawl > 0 { Vec::new() } else { hidden::traffic(&self.view, &self.grid, &self.route, s0 + body.front, s0 + 12.0 + 3.0 * o.v.max(0.0), told.speed_limit) };
+            movers.extend(self.unseen.iter().copied());
+            if self.crawl > 0 && lim.v_cap > CRAWL {
+                lim.v_cap = CRAWL;
+                lim.cap = Cap::Blind;
+            }
             let curv_now = if o.v > 0.7 { o.w / o.v } else { self.curv_cmd };
             let d = futures::decide(&Want { route: &self.route, pose: o.pose, v: o.v.max(0.0), a_now: o.a, grid: &self.grid, near: &self.near, movers: &movers, ghosts: &self.ghosts, lim, body, last: self.last, curv_now, steer_dead: k.steer_dead });
             self.last = Some((d.offset, d.accel));
@@ -355,6 +423,7 @@ pub fn say(r: &Reason) -> String {
         Reason::Capped(Cap::Proven(v)) => format!("Holding back: I have only proven my brake from {} km/h.", kmh(*v)),
         Reason::Capped(Cap::Sight(v)) => format!("Holding {} km/h: that is what I can stop from within what my sensors show.", kmh(*v)),
         Reason::Capped(Cap::Grip) => "Holding back: I have no recent proof of grip here.".into(),
+        Reason::Capped(Cap::Blind) => "Edging out slowly: I cannot see into the side road.".into(),
         Reason::Capped(Cap::Degraded) => "Holding back: I have lost sensors.".into(),
         Reason::Bend(v) => format!("Slowing for the bend: {} km/h is what my proven grip allows.", kmh(*v)),
         Reason::RoadEnds(d) => format!("Slowing: the clear road ends in {d:.0} m."),
