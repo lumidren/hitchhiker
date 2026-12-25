@@ -87,6 +87,8 @@ pub struct Echo {
     pub class: Class,
     /// Beam index within its lidar.
     pub beam: u32,
+    /// Which lidar it came from.
+    pub src: u8,
 }
 
 /// The plane of the road as seen from the leaning vehicle: height = a + b*x + c*y in vehicle coordinates.
@@ -121,17 +123,62 @@ pub struct Lean {
     pub now: Plane,
     /// How far the measured plane has recently been from what the model says: height and pitch.
     pub miss: (f32, f32),
+    /// How far the body leans right now, as pitch and roll of the road plane away from its resting
+    /// place. The rate sensor carries the fast part, the acceleration model or a measured plane the
+    /// slow part.
+    pub tilt: (f32, f32),
+    /// True once the rate sensor has been heard from: the tilt is then being followed.
+    pub tracked: bool,
+    /// Height of the plane at the vehicle's origin per unit of pitch: the body turns about a point
+    /// some way ahead of the origin, not about the origin.
+    pub a_per_b: f32,
+    fit_a: Line,
 }
 
 impl Lean {
     pub fn plane(&self, ax: f32, ay: f32) -> Plane {
-        Plane { a: self.rest.a + self.drift.a, b: self.rest.b + self.drift.b + self.b_per_ax * ax, c: self.rest.c + self.drift.c + self.c_per_ay * ay }
+        Plane { a: self.rest.a + self.drift.a + self.a_per_b * self.b_per_ax * ax, b: self.rest.b + self.drift.b + self.b_per_ax * ax, c: self.rest.c + self.drift.c + self.c_per_ay * ay }
+    }
+
+    /// One frame of the rate sensor: `wx` is the roll rate (left side rising), `wy` the pitch rate
+    /// (nose dropping), both in the vehicle frame. A nose that drops makes the road ahead rise.
+    pub fn advance(&mut self, wx: f32, wy: f32, ax: f32, ay: f32, dt: f32) {
+        self.tracked = true;
+        self.tilt.0 += wy * dt;
+        self.tilt.1 -= wx * dt;
+        // What the suspension settles at for this acceleration, as far as that has been learned.
+        // Without it the rate sensor's small offset would add up for ever.
+        let k = dt / 1.2;
+        self.tilt.0 += k * (self.b_per_ax * ax - self.tilt.0);
+        self.tilt.1 += k * (self.c_per_ay * ay - self.tilt.1);
+        self.tilt.0 = self.tilt.0.clamp(-0.15, 0.15);
+        self.tilt.1 = self.tilt.1.clamp(-0.15, 0.15);
+    }
+
+    /// The road plane as the lean now stands.
+    pub fn plane_tracked(&self) -> Plane {
+        Plane { a: self.rest.a + self.drift.a + self.a_per_b * self.tilt.0, b: self.rest.b + self.drift.b + self.tilt.0, c: self.rest.c + self.drift.c + self.tilt.1 }
+    }
+
+    /// Pulls the followed tilt towards a plane that was measured. `roll` says the measurement
+    /// includes roll.
+    pub fn correct(&mut self, seen: &Plane, gain: f32, roll: bool) {
+        self.tilt.0 += gain * (seen.b - self.rest.b - self.drift.b - self.tilt.0);
+        if roll {
+            self.tilt.1 += gain * (seen.c - self.rest.c - self.drift.c - self.tilt.1);
+        }
     }
 
     /// Learns from a plane measured on ground known to be flat, together with the acceleration at the time.
     pub fn learn(&mut self, measured: Plane, ax: f32, ay: f32) {
         self.fit_b.add(ax, measured.b);
         self.fit_c.add(ay, measured.c);
+        self.fit_a.add(measured.b, measured.a);
+        if self.fit_a.spread_x() > 0.004 {
+            if let Some((_, k)) = self.fit_a.fit() {
+                self.a_per_b = k.clamp(-6.0, 6.0);
+            }
+        }
         if self.fit_b.spread_x() > 0.25 {
             if let Some((_, k)) = self.fit_b.fit() {
                 self.b_per_ax = k.clamp(-0.03, 0.03);
@@ -373,7 +420,7 @@ impl Lidar {
     }
 
     /// Turns a scan into echoes in the vehicle frame, classed by height above the road plane.
-    pub fn echoes(&self, ranges: &[f32], road: &Plane, out: &mut Vec<Echo>) {
+    pub fn echoes(&self, ranges: &[f32], road: &Plane, src: u8, out: &mut Vec<Echo>) {
         let n = self.dirs.len().min(ranges.len());
         for k in 0..n {
             let r = ranges[k];
@@ -385,17 +432,20 @@ impl Lidar {
             let z = self.mount.pos[2] + r * d[2];
             let h = z - road.at(p);
             let flat = (r * r - (r * d[2]) * (r * d[2])).max(0.0).sqrt();
-            // Height is only as good as the lean estimate: a fifth of a degree is 5 cm at 14 m.
-            let class = if h > 0.30 {
+            // Height is only as good as the lean estimate, and that error grows with distance: a
+            // tenth of a degree is 4 cm at 24 m. What cannot be told apart is left unclassed.
+            let class = if h > 0.30 + 0.004 * flat {
                 Class::Thing
-            } else if flat > 14.0 {
+            } else if flat > 24.0 {
                 Class::Far
-            } else if h > 0.075 {
+            } else if h > 0.075 + 0.0015 * flat {
                 Class::Kerb
-            } else {
+            } else if h < 0.075 - 0.0025 * flat {
                 Class::Road
+            } else {
+                Class::Far
             };
-            out.push(Echo { p, h, class, beam: k as u32 });
+            out.push(Echo { p, h, class, beam: k as u32, src });
         }
     }
 
@@ -444,8 +494,9 @@ impl Lidar {
     /// ahead and behind. The road is the lowest surface there is, so echoes that sit above the fit are
     /// dropped (a pavement, a thing) and the fit repeated. Roll is taken from `prior`.
     /// Returns the plane and how many echoes carried it.
-    pub fn fit_strip(&self, ranges: &[f32], prior: &Plane) -> Option<(Plane, usize)> {
-        let mut pts: Vec<(f32, f32)> = Vec::new();
+    /// Echoes in the strip the vehicle drives on that could be ground: (x, y, z) in the vehicle frame.
+    pub fn strip_points(&self, ranges: &[f32], prior: &Plane) -> Vec<(f32, f32, f32)> {
+        let mut pts = Vec::new();
         for k in 0..self.dirs.len().min(ranges.len()) {
             let r = ranges[k];
             if r <= 0.0 || self.is_own(k, r) {
@@ -464,35 +515,53 @@ impl Lidar {
             if (z - prior.at(v2(x, y))).abs() > 0.3 {
                 continue;
             }
-            pts.push((x, z - prior.c * y));
+            pts.push((x, y, z));
         }
+        pts
+    }
+
+    /// Returns the plane, how many echoes carried it, and whether they lay on both sides of the
+    /// vehicle: only then is the pitch a measurement and not the prior handed back.
+    pub fn fit_strip(&self, ranges: &[f32], prior: &Plane) -> Option<(Plane, usize, bool)> {
+        let pts: Vec<(f32, f32)> = self.strip_points(ranges, prior).into_iter().map(|(x, y, z)| (x, z - prior.c * y)).collect();
         let (mut a, mut b) = (prior.a, prior.b);
         let mut used = 0;
-        // Near echoes first, where a wrong pitch matters least, then everything.
-        for (reach, above) in [(8.0f32, 0.07f32), (8.0, 0.045), (16.0, 0.04), (16.0, 0.035)] {
+        let mut both = false;
+        for above in [0.06f32, 0.045, 0.035] {
             let mut line = Line::default();
+            let (mut ahead, mut behind) = (0u32, 0u32);
+            let mut sum = 0.0;
             for (x, z) in &pts {
-                if x.abs() > reach {
-                    continue;
-                }
                 let res = z - (a + b * x);
-                if res < above && res > -0.10 {
+                if res < above && res > -0.08 {
                     line.add(*x, *z);
+                    sum += res;
+                    if *x > 0.0 {
+                        ahead += 1;
+                    } else {
+                        behind += 1;
+                    }
                 }
             }
-            if line.n < 24.0 || line.spread_x() < 2.0 {
+            if line.n < 20.0 {
                 continue;
             }
-            if let Some((a1, b1)) = line.fit() {
-                a = a1;
-                b = b1;
-                used = line.n as usize;
+            if ahead >= 8 && behind >= 8 {
+                if let Some((a1, b1)) = line.fit() {
+                    a = a1;
+                    b = b1;
+                    both = true;
+                }
+            } else {
+                // Echoes on one side only say how high the road is there, not how it slopes.
+                a += sum / line.n;
             }
+            used = line.n as usize;
         }
         if used == 0 {
             return None;
         }
-        Some((Plane { a, b, c: prior.c }, used))
+        Some((Plane { a, b, c: prior.c }, used, both))
     }
 
     /// Index of the level-ring beam nearest to a direction in the vehicle frame.
@@ -537,6 +606,9 @@ pub struct Motion {
     pub ax: f32,
     pub ay: f32,
     pub wz: f32,
+    /// Roll rate (left side rising) and pitch rate (nose dropping) in the vehicle frame.
+    pub wx: f32,
+    pub wy: f32,
     /// The same accelerations after a short low-pass, to follow what the suspension has caught up with.
     pub ax_slow: f32,
     pub ay_slow: f32,
@@ -567,6 +639,8 @@ impl Motion {
             ax: 0.0,
             ay: 0.0,
             wz: 0.0,
+            wx: 0.0,
+            wy: 0.0,
             ax_slow: 0.0,
             ay_slow: 0.0,
             mag: V2::ZERO,
@@ -636,6 +710,8 @@ impl Motion {
         self.ax = a[0] - self.off.x;
         self.ay = a[1] - self.off.y;
         self.wz = w[2];
+        self.wx = w[0];
+        self.wy = w[1];
         self.ax_slow += (self.ax - self.ax_slow) * 0.3;
         self.ay_slow += (self.ay - self.ay_slow) * 0.3;
         let b = self.rot.apply(mag);
@@ -751,7 +827,24 @@ impl Senses {
         }
         self.new_scan = false;
         let (ax, ay) = self.motion.as_ref().map_or((0.0, 0.0), |m| (m.ax_slow, m.ay_slow));
-        let road = self.lean.plane(ax, ay);
+        // The lean of the body, followed by the rate sensor when there is one that can be trusted.
+        let rates = self.motion.as_ref().filter(|m| m.fresh && m.rot_known).map(|m| (m.wx, m.wy));
+        let road = match rates {
+            Some((wx, wy)) => {
+                if at_rest {
+                    // Standing still the body does not lean.
+                    self.lean.tilt = (0.0, 0.0);
+                    self.lean.tracked = true;
+                } else {
+                    self.lean.advance(wx, wy, ax, ay, hh_link::TICK_S);
+                }
+                self.lean.plane_tracked()
+            }
+            None => {
+                self.lean.tracked = false;
+                self.lean.plane(ax, ay)
+            }
+        };
         for l in &mut self.lidars {
             l.silent += 1;
             if let Some(Sample::Lidar(r)) = frame.samples.get(l.stream) {
@@ -770,39 +863,73 @@ impl Senses {
         if self.new_scan {
             // Where is the road right now? The model says roughly; the echoes under the car's own
             // path say exactly, when there are enough of them.
-            let mut seen = None;
+            let mut seen: Option<(Plane, usize, bool)> = None;
             for l in &self.lidars {
                 if !l.mount.known() {
                     continue;
                 }
                 if let Some(Sample::Lidar(r)) = frame.samples.get(l.stream) {
-                    if let Some((p, n)) = l.fit_strip(r, &road) {
-                        if seen.map_or(true, |(_, m)| n > m) {
-                            seen = Some((p, n));
+                    if let Some((p, n, both)) = l.fit_strip(r, &road) {
+                        if seen.map_or(true, |(_, m, _)| n > m) {
+                            seen = Some((p, n, both));
                         }
                     }
                 }
             }
-            self.lean.seen = seen.map(|(p, _)| p);
-            // When the road under the car cannot be seen this scan, assume the model is off by as
-            // much as it was a moment ago: the suspension does not jump.
-            match self.lean.seen {
-                Some(p) => {
-                    self.lean.miss.0 += 0.6 * (p.a - road.a - self.lean.miss.0);
-                    self.lean.miss.1 += 0.6 * (p.b - road.b - self.lean.miss.1);
-                    self.lean.now = p;
+            self.lean.seen = seen.map(|(p, _, _)| p);
+            if self.lean.tracked {
+                // The followed lean is the reading. What the echoes say moves it a little, and only
+                // when they agree with it to within what it can be wrong by.
+                self.lean.now = road;
+                if let Some((p, _, both)) = seen {
+                    let da = p.a - road.a;
+                    let db = p.b - road.b;
+                    if da.abs() < 0.05 && db.abs() < 0.006 {
+                        self.lean.miss.0 += 0.3 * (da - self.lean.miss.0);
+                        if both {
+                            self.lean.correct(&p, 0.25, false);
+                        }
+                    }
                 }
-                None => {
-                    self.lean.miss.0 *= 0.8;
-                    self.lean.miss.1 *= 0.8;
-                    self.lean.now = Plane { a: road.a + self.lean.miss.0, b: road.b + self.lean.miss.1, c: road.c };
+                self.lean.now.a += self.lean.miss.0;
+                self.lean.miss.0 *= 0.97;
+            } else {
+                // No rate sensor. When the road under the car cannot be seen this scan, assume the
+                // model is off by as much as it was a moment ago: the suspension does not jump.
+                match seen {
+                    Some((p, _, true)) => {
+                        self.lean.miss.0 += 0.6 * (p.a - road.a - self.lean.miss.0);
+                        self.lean.miss.1 += 0.6 * (p.b - road.b - self.lean.miss.1);
+                        self.lean.now = p;
+                    }
+                    _ => {
+                        self.lean.miss.0 *= 0.8;
+                        self.lean.miss.1 *= 0.8;
+                        self.lean.now = Plane { a: road.a + self.lean.miss.0, b: road.b + self.lean.miss.1, c: road.c };
+                    }
                 }
             }
             let now = self.lean.now;
             self.echoes.clear();
-            for l in &self.lidars {
+            for (li, l) in self.lidars.iter().enumerate() {
                 if let Some(Sample::Lidar(r)) = frame.samples.get(l.stream) {
-                    l.echoes(r, &now, &mut self.echoes);
+                    let first = self.echoes.len();
+                    l.echoes(r, &now, li as u8, &mut self.echoes);
+                    // A kerb is a line. A lone echo a hand's width up, with road either side of it in
+                    // the same ring, is noise.
+                    let n = self.echoes.len();
+                    for k in first..n {
+                        if self.echoes[k].class != Class::Kerb {
+                            continue;
+                        }
+                        let beam = self.echoes[k].beam;
+                        let raised = |e: &Echo| e.class != Class::Road && e.class != Class::Far;
+                        let before = k > first && self.echoes[k - 1].beam + 1 == beam && raised(&self.echoes[k - 1]);
+                        let after = k + 1 < n && self.echoes[k + 1].beam == beam + 1 && raised(&self.echoes[k + 1]);
+                        if !before && !after {
+                            self.echoes[k].class = Class::Far;
+                        }
+                    }
                 }
             }
         }
@@ -865,14 +992,14 @@ mod tests {
         let l = Lidar::new(0, &ty, mount).unwrap();
         let ground = 1.6 / 0.14f32.sin();
         let mut out = Vec::new();
-        l.echoes(&[ground], &Plane::default(), &mut out);
+        l.echoes(&[ground], &Plane::default(), 0, &mut out);
         assert_eq!(out[0].class, Class::Road);
         // A pavement 12 cm up is hit sooner.
         out.clear();
-        l.echoes(&[ground - 0.12 / 0.14f32.sin()], &Plane::default(), &mut out);
+        l.echoes(&[ground - 0.12 / 0.14f32.sin()], &Plane::default(), 0, &mut out);
         assert_eq!(out[0].class, Class::Kerb);
         out.clear();
-        l.echoes(&[4.0], &Plane::default(), &mut out);
+        l.echoes(&[4.0], &Plane::default(), 0, &mut out);
         assert_eq!(out[0].class, Class::Thing);
     }
 }
