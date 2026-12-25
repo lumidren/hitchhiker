@@ -115,14 +115,9 @@ fn all_gates() -> Vec<Gate> {
                     if drive.is_some() && drive == brake.map(|(b, _)| b) {
                         continue;
                     }
-                    for brake_proven in [false, true] {
-                        if brake_proven && brake.is_none() {
-                            continue;
-                        }
-                        for over in 0..3u8 {
-                            for blind in [false, true] {
-                                out.push(Gate { booting, stopping, brake: *brake, drive, brake_proven, over, blind });
-                            }
+                    for over in 0..3u8 {
+                        for blind in [false, true] {
+                            out.push(Gate { booting, stopping, brake: *brake, drive, over, blind });
                         }
                     }
                 }
@@ -161,7 +156,7 @@ fn the_gate_keeps_its_promises_for_every_state_and_command() {
                                 let is_brake = |ch: usize| g.brake.map_or(false, |(x, _)| x as usize == ch);
                                 if g.stopping {
                                     match g.brake {
-                                        Some((x, s)) if g.brake_proven => {
+                                        Some((x, s)) => {
                                             assert_eq!(out[x as usize], FULL * s as i16, "a stop is a full brake: {g:?}");
                                             for ch in 0..3 {
                                                 if !is_brake(ch) && g.drive.map_or(true, |d| d as usize == ch) {
@@ -169,13 +164,13 @@ fn the_gate_keeps_its_promises_for_every_state_and_command() {
                                                 }
                                             }
                                         }
-                                        _ => assert_eq!(out, [0; 3], "a stop with no proven brake takes everything off"),
+                                        None => assert_eq!(out, [0; 3], "a stop with no known brake takes everything off"),
                                     }
                                     assert_ne!(why, Why::Nothing);
                                     continue;
                                 }
-                                if !g.brake_proven {
-                                    assert!(out.iter().filter(|x| **x != 0).count() <= 1, "one channel at a time before the brake is proven: {g:?} {want:?} -> {out:?}");
+                                if g.brake.is_none() {
+                                    assert!(out.iter().filter(|x| **x != 0).count() <= 1, "one channel at a time before the brake is known: {g:?} {want:?} -> {out:?}");
                                     if g.over > 0 || g.blind {
                                         assert_eq!(out, [0; 3]);
                                     }
@@ -196,7 +191,7 @@ fn the_gate_keeps_its_promises_for_every_state_and_command() {
                                     }
                                 }
                                 for ch in 0..3 {
-                                    if is_brake(ch) && g.brake_proven {
+                                    if is_brake(ch) {
                                         continue;
                                     }
                                     // The core never adds to a channel that is not the brake.
@@ -214,7 +209,7 @@ fn the_gate_keeps_its_promises_for_every_state_and_command() {
             }
         }
     }
-    assert!(cases > 100_000_000, "only {cases} cases");
+    assert!(cases > 60_000_000, "only {cases} cases");
 }
 
 /// A one-dimensional vehicle for exercising the core: a point that drives, coasts and brakes.
@@ -625,6 +620,44 @@ fn a_brake_that_weakens_is_noticed_and_the_ceiling_drops() {
     let after = b.last.unwrap().report;
     assert!(after.decel < 1400, "the core still counts on {} mm/s²", after.decel);
     assert!(after.ceiling < before.ceiling);
+    // Whatever it now believes about the brake, a stop still uses it.
+    for _ in 0..200 {
+        b.step([0, 600, 0]);
+        if b.toy.v > 3.0 {
+            break;
+        }
+    }
+    b.estop = true;
+    let out = b.step([0, 600, 0]);
+    assert_eq!(out.cmd, [0, 0, FULL], "a weak brake is still the brake");
+}
+
+#[test]
+fn gentle_stops_from_low_speed_do_not_talk_the_brake_down() {
+    let mut b = Bench::new([STEER, DRIVE, BRAKE], [1, 1, 1]);
+    b.first_contact();
+    b.unlock();
+    let before = b.last.unwrap().report.decel;
+    // Fifty soft stops from a jog, long after the inertial estimate has gone stale.
+    for _ in 0..50 {
+        for _ in 0..400 {
+            let cmd = if b.toy.v < 1.8 { 500 } else { 150 };
+            b.step([0, cmd, 0]);
+            if b.toy.v >= 1.8 && b.core.hop_age > HOP_MAX {
+                break;
+            }
+        }
+        for _ in 0..60 {
+            b.step([0, 0, 300]);
+            if b.toy.v == 0.0 {
+                break;
+            }
+        }
+        b.step([0, 0, 300]);
+    }
+    let after = b.last.unwrap().report;
+    assert!(after.decel * 10 >= before * 9, "soft stops lowered the proven deceleration from {before} to {}", after.decel);
+    assert!(after.brake_proven);
 }
 
 /// Every sequence of seven periods over eight kinds of input, from a moving proven state.

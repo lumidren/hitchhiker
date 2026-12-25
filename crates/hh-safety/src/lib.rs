@@ -226,9 +226,9 @@ pub struct Gate {
     pub booting: bool,
     /// Latched stop.
     pub stopping: bool,
+    /// The brake channel and its polarity, once the core has seen it brake.
     pub brake: Option<(u8, i8)>,
     pub drive: Option<u8>,
-    pub brake_proven: bool,
     /// 0 fine, 1 over the ceiling, 2 well over it.
     pub over: u8,
     /// Speed cannot be measured: take everything off.
@@ -250,9 +250,10 @@ pub fn gate(g: &Gate, want: [i16; 3], last: [i16; 3]) -> ([i16; 3], Why) {
     // A channel that could be the drive. Until the drive is known, every non-brake channel could be.
     let may_drive = |c: usize| !is_brake(c) && g.drive.map_or(true, |d| d as usize == c);
     if g.stopping {
-        // Full brake, no drive, steering left where the planner has it.
+        // Full brake if a brake is known, however weak it may have become. No drive. Steering is
+        // left where the planner has it.
         return match g.brake {
-            Some((b, s)) if g.brake_proven => {
+            Some((b, s)) => {
                 for c in 0..3 {
                     if c == b as usize {
                         out[c] = FULL * s as i16;
@@ -262,42 +263,45 @@ pub fn gate(g: &Gate, want: [i16; 3], last: [i16; 3]) -> ([i16; 3], Why) {
                 }
                 (out, Why::Estop)
             }
-            _ => ([0; 3], Why::Estop),
+            None => ([0; 3], Why::Estop),
         };
     }
-    if !g.brake_proven {
-        // One channel at a time, so that what each one does can be told apart.
-        let mut big = 0;
-        for c in 1..3 {
-            if out[c].unsigned_abs() > out[big].unsigned_abs() {
-                big = c;
-            }
-        }
-        for c in 0..3 {
-            if c != big && out[c] != 0 {
-                out[c] = 0;
-                why = Why::OneAtATime;
-            }
-        }
-        if g.blind {
-            return ([0; 3], Why::NoScale);
-        }
-        if g.over > 0 {
-            return ([0; 3], Why::Walk);
-        }
-    } else if let Some((b, s)) = g.brake {
-        let b = b as usize;
-        if g.over > 0 || g.blind {
-            why = if g.blind { Why::NoScale } else { Why::Ceiling };
-            for c in 0..3 {
-                if may_drive(c) {
-                    out[c] = 0;
+    match g.brake {
+        None => {
+            // No brake known yet. One channel at a time, so that what each one does can be told apart.
+            let mut big = 0;
+            for c in 1..3 {
+                if out[c].unsigned_abs() > out[big].unsigned_abs() {
+                    big = c;
                 }
             }
-            if g.over > 1 || g.blind {
-                // Never less braking than the planner asked for.
-                let asked = out[b] * s as i16;
-                out[b] = asked.max(FULL / 2) * s as i16;
+            for c in 0..3 {
+                if c != big && out[c] != 0 {
+                    out[c] = 0;
+                    why = Why::OneAtATime;
+                }
+            }
+            if g.blind {
+                return ([0; 3], Why::NoScale);
+            }
+            if g.over > 0 {
+                return ([0; 3], Why::Walk);
+            }
+        }
+        Some((b, s)) => {
+            let b = b as usize;
+            if g.over > 0 || g.blind {
+                why = if g.blind { Why::NoScale } else { Why::Ceiling };
+                for c in 0..3 {
+                    if may_drive(c) {
+                        out[c] = 0;
+                    }
+                }
+                if g.over > 1 || g.blind {
+                    // Never less braking than the planner asked for.
+                    let asked = out[b] * s as i16;
+                    out[b] = asked.max(FULL / 2) * s as i16;
+                }
             }
         }
     }
@@ -628,8 +632,9 @@ impl Core {
 
         // --- Watching what the channels do: the command that actually went out last period --------
         let sent = self.out;
-        // Moving, by the freshest evidence there is: a tick this period, or the inertial estimate.
-        let moving = ticks_now > 0 || (inertial_ok && !is_still && self.inertial_speed() > 150);
+        // Clearly moving: by the inertial estimate while it is fresh, which reacts at once, and by
+        // the wheels afterwards, well above the speed at which a stop ends within a period.
+        let moving = if inertial_ok && !is_still { self.inertial_speed() > 150 } else { !is_still && self.speed > 700 };
         self.observe(sent, ticks_now, is_still, moving, long_acc);
 
         // --- Range sensors --------------------------------------------------------------------
@@ -675,7 +680,6 @@ impl Core {
         } else {
             self.missed = self.missed.saturating_add(1);
         }
-        let weak = self.brake.is_some() && self.decel < MIN_BRAKE;
         let mut stop = self.stop;
         if inp.estop {
             stop = Why::Estop;
@@ -683,8 +687,6 @@ impl Core {
             stop = Why::Watchdog;
         } else if alive == 0 && !self.booting() {
             stop = Why::NoWheel;
-        } else if weak {
-            stop = Why::WeakBrake;
         }
         // A stop holds until the vehicle is at rest and the cause is gone.
         if self.stop != Why::Nothing && stop == self.stop && is_still {
@@ -692,7 +694,6 @@ impl Core {
                 Why::Estop => !inp.estop,
                 Why::Watchdog => self.missed == 0,
                 Why::NoWheel => alive > 0,
-                Why::WeakBrake => !weak,
                 _ => true,
             };
             if cause_gone {
@@ -709,10 +710,13 @@ impl Core {
         } else {
             0
         };
-        let g = Gate { booting: self.booting(), stopping: self.stop != Why::Nothing, brake: self.brake, drive: self.drive, brake_proven: self.brake_proven(), over, blind };
+        let g = Gate { booting: self.booting(), stopping: self.stop != Why::Nothing, brake: self.brake, drive: self.drive, over, blind };
         let (cmd, mut why) = gate(&g, inp.cmd, self.out);
         if self.stop != Why::Nothing {
             why = self.stop;
+        } else if why == Why::Ceiling && self.brake.is_some() && !self.brake_proven() {
+            // A brake that has stopped doing what it was proven to do means walking speed.
+            why = Why::WeakBrake;
         }
         self.out = cmd;
         let mut want = [0i16; 3];
@@ -875,7 +879,7 @@ impl Core {
                             self.brake_delay = self.brake_delay.max(p.onset.min(12));
                         }
                     }
-                } else if p.v0 >= 1000 {
+                } else if p.v0 >= 2000 && p.dec_n >= 5 {
                     self.strikes = self.strikes.saturating_add(1);
                     if self.strikes >= 2 || p.level >= 900 {
                         // The brake is not what it was. Count on what was just seen, scaled to full.
