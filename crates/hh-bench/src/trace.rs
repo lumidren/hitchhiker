@@ -48,6 +48,16 @@ fn line(r: &Rig) {
     );
 }
 
+/// The echoes closest to the car's nose, and what the driver made of them.
+fn nose(r: &Rig) {
+    let b = r.driver.know.body;
+    let mut e: Vec<_> = r.driver.senses.echoes.iter().filter(|e| e.class != hh_driver::sense::Class::Road && e.p.x > 0.5 && e.p.x < b.front + 4.0 && e.p.y.abs() < 2.5).collect();
+    e.sort_by(|a, c| (a.p.x + a.p.y.abs()).total_cmp(&(c.p.x + c.p.y.abs())));
+    let list: Vec<String> = e.iter().take(6).map(|e| format!("({:.1},{:.1} h {:.2} {:?})", e.p.x, e.p.y, e.h, e.class)).collect();
+    let masked: usize = r.driver.senses.lidars.iter().map(|l| l.own_cells()).sum();
+    println!("    near the nose: {} | {} own cells", list.join(" "), masked);
+}
+
 fn picture(r: &Rig, half_w: i32, half_h: i32) {
     let d = &r.driver.drive;
     let (origin, n, pic) = d.grid.picture(2);
@@ -100,6 +110,11 @@ fn detail(r: &Rig) {
             println!("  fan {:>5.2} free {:>5.1} safe {} chosen {} cost {:.1}", f.offset, f.free, f.safe, f.chosen, f.cost);
         }
     }
+    let k = &r.driver.know;
+    let wheel = (k.body.half_min + 0.12).min(k.body.half_width);
+    let body = hh_driver::futures::Outline { front: k.body.front, rear: k.body.rear, half: k.body.half_width, wheel };
+    let busy: Vec<_> = d.tracker.movers().map(|t| t.p).collect();
+    println!("back-up plan towards the destination: {:?}", hh_driver::backup::plan(&d.grid, &r.driver.odo.pose, &body, k.curvature_max, d.dest, &busy));
     for t in d.tracker.movers() {
         let q = r.driver.odo.pose.inward(t.p);
         println!("  mover {} at ({:.1},{:.1}) speed {:.1} r {:.1} age {}", t.id, q.x, q.y, t.v.len(), t.r, t.age);
@@ -135,6 +150,9 @@ pub fn trace(a: &Args) {
         out = r.outcome(spec.limit);
         if r.world.time >= start && r.world.tick % every == 0 {
             line(&r);
+            if a.text("--nose").is_some() {
+                nose(&r);
+            }
         }
     }
     line(&r);

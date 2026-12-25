@@ -50,6 +50,8 @@ pub struct RunResult {
     pub flips: u32,
     /// Times the car braked harder than 3.5 m/s² while driving.
     pub hard_brakes: u32,
+    /// Seconds other drivers spent stopped because of this car, all together.
+    pub held_up_others: f64,
     pub ops_peak: u32,
     pub starved: u32,
     pub decisions: u32,
@@ -139,6 +141,7 @@ pub fn run(spec: &RunSpec) -> RunResult {
         backups: r.driver.drive.backups,
         flips: r.driver.odo.flips,
         hard_brakes,
+        held_up_others: r.world.traffic.held_up_by_ego,
         ops_peak: r.driver.drive.ops_peak,
         starved: r.driver.drive.starved,
         decisions: r.driver.drive.decisions,
@@ -198,7 +201,7 @@ impl RunResult {
             _ => String::new(),
         };
         format!(
-            "{{\"seed\":{},\"outcome\":\"{}\",\"progress\":{:.1},\"goal\":{:.1},\"learn_s\":{:.1},\"learn_m\":{:.1},\"drive_s\":{:.1},\"drive_m\":{:.1},\"top\":{:.2},\"limit\":{:.2},\"kerb_strikes\":{},\"interventions\":{},\"backups\":{},\"flips\":{},\"hard_brakes\":{},\"ops_peak\":{},\"starved\":{},\"decisions\":{},\"spent\":{},\"braked_for\":{},\"why\":{}{}}}",
+            "{{\"seed\":{},\"outcome\":\"{}\",\"progress\":{:.1},\"goal\":{:.1},\"learn_s\":{:.1},\"learn_m\":{:.1},\"drive_s\":{:.1},\"drive_m\":{:.1},\"top\":{:.2},\"limit\":{:.2},\"kerb_strikes\":{},\"interventions\":{},\"backups\":{},\"flips\":{},\"hard_brakes\":{},\"held_up_others\":{:.1},\"ops_peak\":{},\"starved\":{},\"decisions\":{},\"spent\":{},\"braked_for\":{},\"why\":{}{}}}",
             self.seed,
             self.name(),
             self.progress,
@@ -214,6 +217,7 @@ impl RunResult {
             self.backups,
             self.flips,
             self.hard_brakes,
+            self.held_up_others,
             self.ops_peak,
             self.starved,
             self.decisions,
