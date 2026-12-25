@@ -125,6 +125,9 @@ pub struct SafetyReport {
     pub brake_proven: bool,
     /// Speed ceiling the safety core enforces right now, metres per second by its own scale.
     pub ceiling: f32,
+    /// How fast the safety core believes the vehicle is going, metres per second. Its scale is its
+    /// own and tends to read high.
+    pub speed: f32,
     /// The safety core changed the last command.
     pub intervened: bool,
     /// The safety core is holding an emergency stop.
