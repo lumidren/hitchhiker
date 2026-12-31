@@ -136,8 +136,7 @@ impl Drive {
         self.see_ops_peak = self.see_ops_peak.max(self.grid.ops + self.tracker.ops);
     }
 
-    /// Radar echoes that do not fit the standing world: their range changes by more than the car's
-    /// own motion explains.
+    /// Radar echoes with the car's own motion taken out of their range rate.
     fn radar(&self, s: &Senses, o: &Odo, frame: &Frame) -> Vec<Doppler> {
         let mut out = Vec::new();
         for (i, m) in s.radars() {
@@ -148,7 +147,7 @@ impl Drive {
             for d in dets {
                 let u = V2::from_angle(m.yaw() + d.bearing);
                 let speed = d.speed + vs.dot(u);
-                if speed.abs() > 1.0 && d.snr > 8.0 {
+                if d.snr > 8.0 {
                     out.push(Doppler { p: o.pose.outward(at + u * d.range), u: u.rot(o.pose.th), speed });
                 }
             }

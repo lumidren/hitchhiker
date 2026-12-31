@@ -9,8 +9,8 @@ use crate::math::*;
 use crate::sense::{Class, Echo};
 use std::collections::BTreeMap;
 
-/// A radar detection that is not the standing world: where it seems to be, the direction it was
-/// seen in, and how fast it moves along that direction once the car's own motion is taken out.
+/// A radar detection: where it seems to be, the direction it was seen in, and how fast it moves
+/// along that direction once the car's own motion is taken out. Zero is the standing world.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Doppler {
     pub p: V2,
@@ -34,6 +34,8 @@ pub struct Track {
     /// Scans in a row in which it was clearly moving, and times the radar agreed.
     pub fast: u32,
     pub doppler: u32,
+    /// Times the radar saw something standing still where this was supposed to be moving.
+    pub still: u32,
     /// Once believed to be a road user, it stays one, also while it waits.
     pub known: bool,
     /// Where it was first seen, and whether that place has been seen empty since.
@@ -49,6 +51,9 @@ impl Track {
     /// never shifts by more than its own size. And it never leaves anything behind: where a real
     /// mover was, there is nothing now.
     fn convincing(&self) -> bool {
+        if self.still > self.doppler {
+            return false;
+        }
         if self.doppler >= 2 && self.age >= 1 {
             return true;
         }
@@ -59,7 +64,7 @@ impl Track {
     }
 
     pub fn moving(&self) -> bool {
-        self.known && self.v.len() > 0.4
+        self.known && self.v.len() > 0.4 && self.v.len() < 30.0
     }
 }
 
@@ -157,10 +162,15 @@ impl Tracker {
             t.p = t.p + res * 0.6;
             t.v = t.v + res * (gain / dt.max(0.05));
             for d in radar {
-                if d.p.dist(b.p) < b.r + 1.8 {
-                    t.v = t.v + d.u * (0.5 * (d.speed - t.v.dot(d.u)));
-                    t.doppler += 1;
-                    ops += 12;
+                ops += 6;
+                if d.speed.abs() > 1.0 {
+                    if d.p.dist(b.p) < b.r + 1.8 {
+                        t.v = t.v + d.u * (0.5 * (d.speed - t.v.dot(d.u)));
+                        t.doppler += 1;
+                    }
+                } else if t.v.dot(d.u).abs() > 2.0 && d.p.dist(b.p) < b.r + 0.6 {
+                    // The radar has an echo from this very place, and it stands still.
+                    t.still += 1;
                 }
             }
             // A blob that changes size is mostly showing a different side of itself.
@@ -178,12 +188,15 @@ impl Tracker {
             t.seen = tick;
             t.fast = if t.v.len() > 0.7 { t.fast + 1 } else { 0 };
             t.known |= t.convincing();
+            if t.still > t.doppler + 2 {
+                t.known = false;
+            }
         }
         for (i, b) in blobs.iter().enumerate() {
             if !used[i] {
                 self.next += 1;
-                let mut t = Track { id: self.next, p: b.p, v: V2::ZERO, r: b.r, hl: b.r.min(2.5), hw: b.r.min(1.0), age: 0, seen: tick, fast: 0, doppler: 0, known: false, born: b.p, vacated: false };
-                if let Some(d) = radar.iter().find(|d| d.p.dist(b.p) < b.r + 1.8) {
+                let mut t = Track { id: self.next, p: b.p, v: V2::ZERO, r: b.r, hl: b.r.min(2.5), hw: b.r.min(1.0), age: 0, seen: tick, fast: 0, doppler: 0, still: 0, known: false, born: b.p, vacated: false };
+                if let Some(d) = radar.iter().find(|d| d.speed.abs() > 1.0 && d.p.dist(b.p) < b.r + 1.8) {
                     t.v = d.u * d.speed;
                     t.doppler = 1;
                 }
