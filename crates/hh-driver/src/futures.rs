@@ -623,8 +623,22 @@ fn escape(first: f32, p: &Path, w: &Want, ops: &mut Ops) -> Block {
         }
     }
     ops.spend(k * (30 + w.movers.len() as u32 * 60 + w.ghosts.len() as u32 * 30));
+    // Having stopped is not the same as being safe. Nobody may be about to drive through the place
+    // where the car then stands, or it has only parked itself in front of them. Where it is in the
+    // way already, stopping further on makes nothing worse.
+    let (c, h) = pose_at(p, s);
+    for m in w.movers.iter().filter(|m| !m.hidden && m.v.len2() > 1.5 * 1.5) {
+        ops.spend(AFTER * 60);
+        let through = |c: V2, h: f32, from: f32| (0..AFTER).any(|i| gap_to(c, h, &w.body, m, m.p + m.v * (from + i as f32 * DT)) < 0.25);
+        if through(c, h, t) && !through(w.pose.p, w.pose.th, 0.0) {
+            return Block::Mover(m.id);
+        }
+    }
     Block::None
 }
+
+/// Steps of `DT` for which the place where the car would stop is watched after it has stopped.
+const AFTER: u32 = 12;
 
 /// The other way out: driving on. True if carrying on with this profile clears everything that
 /// moves, whatever it does, for as far ahead as is looked. Crossing in front of someone is safe in
@@ -716,7 +730,7 @@ pub fn decide(w: &Want) -> Decision {
     // Try every way of driving every path.
     // The stop played in `escape` takes at most this many steps.
     let stop_steps = ((((w.v + 1.0) / lim.d_sure.max(0.5) + lim.dead_worst) / 0.2) as u32 + 4).min(40);
-    let per_option = (HORIZON / DT) as u32 * (26 + w.movers.len() as u32 * 60) + stop_steps * (30 + w.movers.len() as u32 * 60 + w.ghosts.len() as u32 * 30);
+    let per_option = (HORIZON / DT) as u32 * (26 + w.movers.len() as u32 * 60) + stop_steps * (30 + w.movers.len() as u32 * 60 + w.ghosts.len() as u32 * 30) + w.movers.len() as u32 * AFTER * 60;
     let mut best: Option<(f32, usize, Profile, f32)> = None;
     let mut tried = 0u32;
     let mut safe = 0u32;
@@ -919,6 +933,29 @@ mod tests {
         let m = [Mover { id: 3, p: v2(30.0, 3.4), v: v2(-9.0, 0.0), hl: 2.2, hw: 0.9, hidden: false }];
         let d = decide(&Want { route: &r, pose: Pose::default(), v: 7.0, a_now: 0.0, grid: &g, near: &Near::default(), movers: &m, ghosts: &[], lim: limits(), body: body(), last: None, curv_now: 0.0, steer_dead: 0.2 });
         assert!(d.accel > 0.3 && d.offset.abs() < 1.0, "accel {} offset {} reason {:?}", d.accel, d.offset, d.reason);
+    }
+
+    /// A car comes along a road that crosses this one. Stopping on that road is not giving way.
+    #[test]
+    fn it_does_not_stop_in_somebody_elses_lane() {
+        let g = road_grid(60.0);
+        let r = straight_route(50);
+        // Played forward from many starting moments. The other one never brakes.
+        for start in 0..14 {
+            let mut other = Mover { id: 1, p: v2(9.0, 12.0 + 2.0 * start as f32), v: v2(0.0, -9.0), hl: 2.2, hw: 0.9, hidden: false };
+            let (mut pose, mut v, mut a, mut last) = (Pose::default(), 2.5f32, 0.0f32, None);
+            for step in 0..60 {
+                let d = decide(&Want { route: &r, pose, v, a_now: a, grid: &g, near: &Near::default(), movers: &[other], ghosts: &[], lim: limits(), body: body(), last, curv_now: 0.0, steer_dead: 0.2 });
+                last = Some((d.offset, d.accel));
+                a += (d.accel - a) * 0.35;
+                v = (v + a * DECIDE_S).max(0.0);
+                pose.p = pose.p + v2(v * DECIDE_S, 0.0);
+                other.p = other.p + other.v * DECIDE_S;
+                let g = gap_to(pose.p, pose.th, &body(), &other, other.p);
+                assert!(g > 0.0, "start {start} step {step}: touched at speed {v}, {:?}", d.reason);
+            }
+            assert!(pose.p.x > 5.0, "start {start}: it never went on");
+        }
     }
 
     #[test]

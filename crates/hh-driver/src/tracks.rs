@@ -117,6 +117,8 @@ struct Blob {
     p: V2,
     r: f32,
     pts: Vec<V2>,
+    /// Known from the radar alone.
+    soft: bool,
 }
 
 impl Tracker {
@@ -142,8 +144,11 @@ impl Tracker {
             let low = grid.last_low(p);
             let fresh = grid.ground(p) != Ground::Blocked && low > 0 && low + 40 > tick;
             let followed = !fresh && self.tracks.iter().any(|t| (t.known || t.fast >= 1) && t.p.dist(p) < t.r.min(4.0) + 1.0);
-            ops += 10 + self.tracks.len() as u32 * 4;
-            if fresh || followed {
+            // Far off, few beams reach the road, and there is no telling what was empty before. A radar
+            // echo that moves says so by itself.
+            let vouched = !fresh && !followed && grid.ground(p) != Ground::Blocked && radar.iter().any(|d| d.speed.abs() > 1.5 && d.p.dist(p) < 2.0);
+            ops += 10 + self.tracks.len() as u32 * 4 + radar.len() as u32 * 2;
+            if fresh || followed || vouched {
                 cells.entry(((p.x / 1.0).floor() as i32, (p.y / 1.0).floor() as i32)).or_default().push(p);
             }
         }
@@ -175,7 +180,14 @@ impl Tracker {
             let r = ((hi - lo).len() * 0.5).max(0.3);
             // Two echoes at least, and not something the size of a house.
             if pts.len() >= 2 && r < 4.8 {
-                blobs.push(Blob { p: (lo + hi) * 0.5, r, pts });
+                blobs.push(Blob { p: (lo + hi) * 0.5, r, pts, soft: false });
+            }
+        }
+        // What only the radar sees. It knows the speed well and the direction badly.
+        for d in radar.iter().filter(|d| d.speed.abs() > 1.5 && grid.ground(d.p) != Ground::Blocked) {
+            ops += blobs.len() as u32 * 4;
+            if !blobs.iter().any(|b| b.p.dist(d.p) < b.r + 2.5) {
+                blobs.push(Blob { p: d.p, r: 0.9, pts: vec![d.p], soft: true });
             }
         }
 
@@ -202,7 +214,8 @@ impl Tracker {
             let res = b.p - t.p;
             // The first scans say most about the speed.
             let gain = (0.9 / (t.age as f32 + 1.0)).max(0.25);
-            t.p = t.p + res * 0.6;
+            let (trust, gain) = if b.soft { (0.3, gain * 0.1) } else { (0.6, gain) };
+            t.p = t.p + res * trust;
             t.v = t.v + res * (gain / dt.max(0.05));
             // One vote a scan. Next to a moving car there is often a wall that echoes too, several
             // times over, so standing echoes only count when nothing there moves.
@@ -357,6 +370,33 @@ mod tests {
             tr.update(&blob_at(v2(24.0 - 0.7 * k as f32, 3.0)), &[], &Pose::default(), &grid, 1000 + k * 2, 0.1);
         }
         assert_eq!(tr.movers().count(), 1, "{:?}", tr.tracks);
+    }
+
+    /// Too far off for any beam to have shown the road there, and seen by the radar alone.
+    #[test]
+    fn a_far_car_is_believed_on_the_word_of_the_radar() {
+        let grid = Grid::new(V2::ZERO);
+        let mut tr = Tracker::default();
+        for k in 0..5u32 {
+            let p = v2(44.0 - 1.0 * k as f32, if k % 2 == 0 { 0.8 } else { -0.8 });
+            tr.update(&[], &[Doppler { p, u: v2(1.0, 0.0), speed: -10.0 }], &Pose::default(), &grid, 1000 + k * 2, 0.1);
+        }
+        let m: Vec<&Track> = tr.movers().collect();
+        assert_eq!(m.len(), 1, "{:?}", tr.tracks);
+        assert!((m[0].v.x + 10.0).abs() < 1.0 && m[0].v.y.abs() < 1.5, "{:?}", m[0].v);
+    }
+
+    /// False radar echoes come from anywhere, at any speed.
+    #[test]
+    fn scattered_radar_echoes_are_not_a_road_user() {
+        let grid = Grid::new(V2::ZERO);
+        let mut tr = Tracker::default();
+        for k in 0..40u32 {
+            let a = k as f32 * 2.4;
+            let u = V2::from_angle(a);
+            tr.update(&[], &[Doppler { p: u * (5.0 + (k * 7 % 30) as f32), u, speed: 3.0 + (k % 9) as f32 }], &Pose::default(), &grid, 1000 + k * 2, 0.1);
+            assert_eq!(tr.movers().count(), 0, "scan {k}: {:?}", tr.tracks);
+        }
     }
 
     /// A wall beside a moving car echoes more often than the car does. That is no reason to doubt it.
