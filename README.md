@@ -41,7 +41,7 @@ One steers. One drives. One brakes. It is not told which, or which way round, or
 
 In this run it believed the tightest turn was <!--n:run.radius-->4.2<!--/n--> m in radius. The truth was <!--n:run.true_radius-->4.3<!--/n--> m. It never goes faster than a walk until a separate safety core has felt the brake work too.
 
-**<!--n:meet.learned-->268<!--/n--> of <!--n:meet.runs-->280<!--/n--> cars learned.** About <!--n:meet.minutes-->4<!--/n--> minutes each. **<!--n:meet.contacts-->0<!--/n--> things touched** while learning. The rest it refused to drive, and said why.
+**<!--n:meet.learned-->405<!--/n--> of <!--n:meet.runs-->420<!--/n--> cars learned.** About <!--n:meet.minutes-->4<!--/n--> minutes each. **<!--n:meet.contacts-->0<!--/n--> things touched** while learning. The rest it refused to drive, and said why.
 
 What can be learned from which movement, and what stays unknowable: [docs/identifiability.md](docs/identifiability.md).
 
@@ -56,7 +56,7 @@ Ten times a second it plays its own steering forward along a fan of paths, with 
   <img alt="One decision. On the left the true scene, with a car crossing ahead. On the right the lidar echoes the driver gets, the moving car it has picked out, and its fan of paths: one chosen, some kept, some dropped." src="docs/img/moment-light.svg" width="100%">
 </picture>
 
-Every decision comes with its reason, in words. Each one has a budget of 600,000 counted operations, set for a small microcontroller. The busiest so far took <!--n:ops.peak-->603,304<!--/n-->: slightly over, and on the list to fix. Timing on a real chip has not been measured.
+Every decision comes with its reason, in words. Each one has a budget of 600,000 counted operations, set for a small microcontroller. The busiest so far took <!--n:ops.peak-->603,721<!--/n-->: slightly over, and on the list to fix. Timing on a real chip has not been measured.
 
 ## Every run, nothing hidden
 
@@ -69,16 +69,16 @@ Every decision comes with its reason, in words. Each one has a budget of 600,000
 
 | | Empty streets | Traffic and parked cars |
 |---|---:|---:|
-| Arrived | <!--n:empty.arrived-->129<!--/n--> of <!--n:empty.runs-->140<!--/n--> | <!--n:traffic.arrived-->114<!--/n--> of <!--n:traffic.runs-->140<!--/n--> |
-| 95% interval | <!--n:empty.interval-->86 to 96%<!--/n--> | <!--n:traffic.interval-->74 to 87%<!--/n--> |
-| Contacts | <!--n:empty.contacts-->0<!--/n--> | <!--n:traffic.contacts-->7<!--/n--> |
-| ...that it could have avoided | <!--n:empty.avoidable-->0<!--/n--> | <!--n:traffic.avoidable-->7<!--/n--> |
-| Fastest closing speed in a contact | – | <!--n:traffic.worst-->31<!--/n--> km/h |
-| Distance driven | <!--n:empty.km-->57<!--/n--> km | <!--n:traffic.km-->55<!--/n--> km |
+| Arrived | <!--n:empty.arrived-->123<!--/n--> of <!--n:empty.runs-->140<!--/n--> | <!--n:traffic.arrived-->231<!--/n--> of <!--n:traffic.runs-->280<!--/n--> |
+| 95% interval | <!--n:empty.interval-->81 to 92%<!--/n--> | <!--n:traffic.interval-->78 to 87%<!--/n--> |
+| Contacts | <!--n:empty.contacts-->0<!--/n--> | <!--n:traffic.contacts-->8<!--/n--> |
+| ...that it could have avoided | <!--n:empty.avoidable-->0<!--/n--> | <!--n:traffic.avoidable-->8<!--/n--> |
+| Fastest closing speed in a contact | – | <!--n:traffic.worst-->43<!--/n--> km/h |
+| Distance driven | <!--n:empty.km-->58<!--/n--> km | <!--n:traffic.km-->116<!--/n--> km |
 | Average speed when it arrives | <!--n:empty.speed-->16<!--/n--> km/h | <!--n:traffic.speed-->11<!--/n--> km/h |
-| Hard brakes per km | <!--n:empty.hard-->15<!--/n--> | <!--n:traffic.hard-->36<!--/n--> |
+| Hard brakes per km | <!--n:empty.hard-->13<!--/n--> | <!--n:traffic.hard-->33<!--/n--> |
 
-**The bad news first.** One contact every <!--n:traffic.km_per_contact-->8<!--/n--> km in traffic is far too many. "Could have avoided" is not a guess: each contact is replayed with the brakes on, and if stopping would have prevented it, it counts against the driver. It is also slow, and it brakes too hard too often. That is what is being worked on.
+**The bad news first.** One contact every <!--n:traffic.km_per_contact-->14<!--/n--> km in traffic is far too many. "Could have avoided" is not a guess: each contact is replayed with the brakes on, and if stopping would have prevented it, it counts against the driver. It is also slow, and it brakes too hard too often. That is what is being worked on.
 
 These towns come from the generator it was developed on. The final exam is different: at least 1,000 sealed cars and towns from another generator, [committed to before the first algorithm was written](docs/sealed/COMMITMENT.md), opened once. It is still sealed.
 

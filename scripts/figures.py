@@ -358,12 +358,14 @@ def outcomes(empty, traffic, c, phone=False):
         b.append(txt(x + 136, y + 38, f'arrived: {n["arrived"]} of {total}', c["ink"], f + 3, 600))
         b.append(txt(x + 136, y + 64, f"95% interval {100 * lo:.0f} to {100 * hi:.0f}%", c["dim"], f))
         seq = [k for k, _ in KINDS for _ in range(n[k])]
-        per, s = 20, 29 if phone else 28
+        # About the same area for any number of runs.
+        per, s = (20, 29 if phone else 28) if total <= 140 else (28, 21 if phone else 20)
+        pad = s // 4
         for j, kind in enumerate(seq):
             cx, cy = x + (j % per) * s, y + 88 + (j // per) * s
             b.append(f'<rect x="{cx}" y="{cy}" width="{s - 4}" height="{s - 4}" rx="4" fill="{colour[kind]}"/>')
             if kind == "contact":
-                b.append(f'<path d="M{cx + 7},{cy + 7}l{s - 18},{s - 18}m0,-{s - 18}l-{s - 18},{s - 18}" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>')
+                b.append(f'<path d="M{cx + pad},{cy + pad}l{s - 4 - 2 * pad},{s - 4 - 2 * pad}m0,-{s - 4 - 2 * pad}l-{s - 4 - 2 * pad},{s - 4 - 2 * pad}" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>')
         yk = y + 88 + math.ceil(total / per) * s + 28
         kx = x
         for i, (kind, label) in enumerate(KINDS):
@@ -372,7 +374,7 @@ def outcomes(empty, traffic, c, phone=False):
                 kx, yk = x, yk + 36
             b.append(f'<rect x="{kx}" y="{yk - 14}" width="16" height="16" rx="3" fill="{colour[kind]}"/>' + txt(kx + 24, yk, word, c["dim"], f))
             kx += 44 + len(word) * f * 0.5
-    b.append(txt(left, H - 22, "Simulated, development towns. The sealed test is unopened.", c["dim"], 22 if phone else 16))
+    b.append(txt(left, H - 22, "Simulated, development towns. Sealed test unopened.", c["dim"], 21 if phone else 16))
     return svg(W, H, "".join(b), "Outcomes of every development run, one square each.")
 
 
