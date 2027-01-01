@@ -108,3 +108,7 @@ A lidar echo counts as moving only where the ground was seen empty before. Beyon
 ## D22. Stopping is only safe where nobody is about to drive
 
 The check for a safe stop ended when the car stood still, so stopping across another driver's lane passed. It now watches the place where the car would stand for three more seconds. If the car is in the way already, stopping further on is not held against it. The price is more braking: 37 hard brakes per km instead of 30.
+
+## D23. The repository is public
+
+The brief asked for a private repository. It was public on GitHub, and on 2027-01-01 the owner chose to keep it that way. The seed for the sealed worlds stays out of git: only its commitment in `docs/sealed/COMMITMENT.md` is published.

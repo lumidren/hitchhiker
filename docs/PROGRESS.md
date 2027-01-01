@@ -4,7 +4,7 @@ Exact state, so another session can pick up. Update this file with every milesto
 
 ## Where things are
 
-- Remote: `https://github.com/lumidren/hitchhiker` (private), branch `main`
+- Remote: `https://github.com/lumidren/hitchhiker` (public, see D23), branch `main`
 - Sealed seed: `.sealed/seed.hex` (git-ignored, never print it, never run on it before the final opening). Fingerprint in `docs/sealed/COMMITMENT.md`.
 - Design choices and their reasons: `docs/decisions.md`
 
