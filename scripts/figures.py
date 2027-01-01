@@ -157,12 +157,12 @@ def find_note(run, *words):
     raise SystemExit(f"figures: no note with {words}")
 
 
-def wires(run, c):
+def wires(run, c, phone=False):
     """First contact: what was on the three wires, and when each one got its name."""
-    W, H = 1280, 720
+    W, H = (640, 1010) if phone else (1280, 720)
     way = [a for a in run["way"] if a[5] == "learn"]
     t_end = way[-1][0]
-    x0, x1 = 210, 1236
+    x0, x1 = (52, 616) if phone else (210, 1236)
     X = lambda t: x0 + (x1 - x0) * t / t_end
     roles = {run["wires"][k][0]: k for k in ("steer", "drive", "brake")}
     colour = {"steer": c["aqua"], "drive": c["blue"], "brake": c["orange"]}
@@ -174,23 +174,31 @@ def wires(run, c):
     curves = find_note(run, "Steering measured")[0]
     ready = find_note(run, "Ready.")[0]
     b = [f'<rect width="{W}" height="{H}" fill="{c["bg"]}"/>']
-    b.append(txt(44, 56, "Three wires, no labels", c["ink"], 32, 700))
-    b.append(txt(44, 86, "What went out on each wire while it met the car. A wire is grey until the driver has worked out what it does.", c["dim"], 19))
+    if phone:
+        b.append(txt(24, 54, "Three wires, no labels", c["ink"], 38, 700))
+        b.append(txt(24, 92, "Grey until the driver knows what a wire does.", c["dim"], 25))
+    else:
+        b.append(txt(44, 56, "Three wires, no labels", c["ink"], 32, 700))
+        b.append(txt(44, 86, "What went out on each wire while it met the car. A wire is grey until the driver has worked out what it does.", c["dim"], 19))
     # The steps.
     steps = [(0, named[run["wires"]["drive"][0]], "1"), (named[run["wires"]["drive"][0]], proven, "2"), (proven, curves, "3"), (curves, ready, "4")]
-    names = {"1": "", "2": "Pulses", "3": "Gentle curves", "4": "Harder and harder stops"}
+    names = {"1": "", "2": "Pulses", "3": "Curves" if phone else "Gentle curves", "4": "Harder stops" if phone else "Harder and harder stops"}
     for a, z, n in steps:
         b.append(f'<rect x="{X(a) + 1:.1f}" y="116" width="{max(X(z) - X(a) - 2, 2):.1f}" height="30" rx="4" fill="{c["slab"]}"/>')
         if names[n]:
-            b.append(txt((X(a) + X(z)) / 2, 137, names[n], c["ink"], 17, 600, "middle"))
-    top, rowh = 168, 104
+            b.append(txt((X(a) + X(z)) / 2, 138, names[n], c["ink"], 21 if phone else 17, 600, "middle"))
+    top, rowh = (184, 172) if phone else (168, 104)
     for ch in range(3):
         role = roles[ch]
-        yc = top + rowh * ch + rowh / 2
-        half = 40
+        yc = top + rowh * ch + rowh / 2 + (26 if phone else 0)
+        half = 48 if phone else 40
         b.append(f'<line x1="{x0}" x2="{x1}" y1="{yc}" y2="{yc}" stroke="{c["grid"]}"/>')
-        b.append(txt(44, yc - 4, f"wire {ch}", c["dim"], 18, 400, extra=MONO))
-        b.append(txt(44, yc + 22, {"steer": "steering", "drive": "drive", "brake": "brake"}[role], c["ink"], 21, 700))
+        word = {"steer": "steering", "drive": "drive", "brake": "brake"}[role]
+        if phone:
+            b.append(txt(24, yc - 62, f"wire {ch}", c["dim"], 24, 400, extra=MONO) + txt(126, yc - 62, word, c["ink"], 27, 700))
+        else:
+            b.append(txt(44, yc - 4, f"wire {ch}", c["dim"], 18, 400, extra=MONO))
+            b.append(txt(44, yc + 22, word, c["ink"], 21, 700))
         for known in (False, True):
             segs = [(X(a[0]), yc - half * a[6 + ch]) for a in way if (a[0] >= named[ch]) == known]
             # A step plot: a command holds until the next one.
@@ -208,20 +216,24 @@ def wires(run, c):
             b.append(line(pts, stroke=colour[role] if known else c["wall"], stroke_width=2, stroke_linejoin="round"))
         b.append(f'<circle cx="{X(named[ch]):.1f}" cy="{yc:.1f}" r="5.5" fill="{colour[role]}" stroke="{c["bg"]}" stroke-width="2"/>')
     # Speed below, on its own axis.
-    sy0, sy1 = 636, 510
+    sy0, sy1 = (918, 790) if phone else (636, 510)
     vmax = 10
     Y = lambda v: sy0 - (sy0 - sy1) * v / vmax
     for v in (0, 5, 10):
         b.append(f'<line x1="{x0}" x2="{x1}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke="{c["grid"]}"/>')
-        b.append(txt(x0 - 12, Y(v) + 6, v, c["dim"], 16, 400, "end"))
-    b.append(txt(44, 560, "speed", c["ink"], 21, 700))
-    b.append(txt(44, 584, "m/s, either way", c["dim"], 16))
+        b.append(txt(x0 - 10, Y(v) + 7, v, c["dim"], 22 if phone else 16, 400, "end"))
+    if phone:
+        b.append(txt(24, 758, "speed", c["ink"], 27, 700) + txt(112, 758, "m/s, either way", c["dim"], 23))
+    else:
+        b.append(txt(44, 560, "speed", c["ink"], 21, 700))
+        b.append(txt(44, 584, "m/s, either way", c["dim"], 16))
     b.append(line(thin([(X(a[0]), Y(abs(a[4]))) for a in way], 1.2), stroke=c["ink"], stroke_width=2, stroke_linejoin="round"))
-    b.append(f'<line x1="{X(proven):.1f}" x2="{X(proven):.1f}" y1="150" y2="{sy0}" stroke="{c["ink"]}" stroke-width="1.5" stroke-dasharray="4 5"/>')
-    b.append(txt(X(proven) + 10, sy1 + 4, f"{proven:.0f} s: brake proven. Until here, walking speed only.", c["ink"], 18, 600))
-    for t in range(0, int(t_end) + 1, 60):
-        b.append(txt(X(t), 664, f"{t} s", c["dim"], 16, 400, "middle"))
-    b.append(txt(44, 702, f'Recorded run, seed {run["result"]["seed"]}. Simulated car.', c["dim"], 16))
+    b.append(f'<line x1="{X(proven):.1f}" x2="{X(proven):.1f}" y1="{776 if phone else 150}" y2="{sy0}" stroke="{c["ink"]}" stroke-width="1.5" stroke-dasharray="4 5"/>')
+    note = f"{proven:.0f} s: brake proven" if phone else f"{proven:.0f} s: brake proven. Until here, walking speed only."
+    b.append(txt(X(proven) + 10, sy1 + 4, note, c["ink"], 24 if phone else 18, 600))
+    for t in range(0, int(t_end) + 1, 120 if phone else 60):
+        b.append(txt(X(t), sy0 + 28, f"{t} s", c["dim"], 22 if phone else 16, 400, "middle"))
+    b.append(txt(24 if phone else 44, H - 18, f'Recorded run, seed {run["result"]["seed"]}. Simulated car.', c["dim"], 22 if phone else 16))
     return svg(W, H, "".join(b), "What went out on the three unlabelled wires during first contact, and the speed of the car.")
 
 
@@ -397,6 +409,25 @@ def wall(c):
     return svg(W, H, "".join(b), "The world sends raw signals to the driver. The driver sends three numbers to the safety core, which decides what reaches the car.")
 
 
+def wall_phone(c):
+    W, H = 640, 880
+    b = [f'<rect width="{W}" height="{H}" fill="{c["bg"]}"/>', txt(24, 54, "The driver cannot cheat", c["ink"], 38, 700)]
+    boxes = (
+        (90, 166, "The world", "hh-world", ["Physics, sensors, traffic", "Knows the truth, tells nobody"], c["red"]),
+        (366, 166, "The driver", "hh-driver", ["Meets the car, plays futures", "Says why in plain words"], c["blue"]),
+        (642, 126, "Safety core", "hh-safety", ["Trusts nobody, decides last"], c["orange"]),
+    )
+    for y, h, head, name, words, col in boxes:
+        b.append(f'<rect x="24" y="{y}" width="592" height="{h}" rx="12" fill="{c["road"]}"/><rect x="24" y="{y}" width="7" height="{h}" rx="3" fill="{col}"/>')
+        b.append(txt(52, y + 46, head, c["ink"], 30, 700) + txt(596, y + 44, name, c["dim"], 22, 400, "end", MONO))
+        for i, word in enumerate(words):
+            b.append(txt(52, y + 88 + i * 36, word, c["dim"], 26))
+    for y, word in ((256, "raw signals"), (532, "three numbers"), (768, "what it allows goes to the car")):
+        b.append(f'<line x1="70" x2="70" y1="{y + 14}" y2="{y + 84}" stroke="{c["ink"]}" stroke-width="3"/>' + poly([(70, y + 98), (61, y + 82), (79, y + 82)], fill=c["ink"]))
+        b.append(txt(96, y + 64, word, c["ink"], 26, 600))
+    return svg(W, H, "".join(b), "The world sends raw signals to the driver. The driver sends three numbers to the safety core, which decides what reaches the car.")
+
+
 def rows(name):
     return [json.loads(x) for x in (RES / name).read_text(encoding="utf-8").splitlines() if x.endswith("}")]
 
@@ -410,11 +441,13 @@ def main():
             ("hero", hero(run, c)),
             ("hero-phone", hero(run, c, True)),
             ("wires", wires(run, c)),
+            ("wires-phone", wires(run, c, True)),
             ("moment", moment(run, c)),
             ("moment-phone", moment(run, c, True)),
             ("outcomes", outcomes(empty, traffic, c)),
             ("outcomes-phone", outcomes(empty, traffic, c, True)),
             ("wall", wall(c)),
+            ("wall-phone", wall_phone(c)),
         ):
             (OUT / f"{name}-{theme}.svg").write_text(body, encoding="utf-8", newline="\n")
     print(f"figures: wrote {len(list(OUT.glob('*.svg')))} files, {sum(p.stat().st_size for p in OUT.glob('*.svg')) // 1024} KB in all")

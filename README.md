@@ -16,6 +16,8 @@ The picture above is a real run, drawn from its log. Orange is the car being met
 One steers. One drives. One brakes. It is not told which, or which way round, or how late they answer.
 
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/img/wires-phone-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/img/wires-phone-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/wires-dark.svg">
   <img alt="The signals on three unlabelled wires during first contact. Each wire is grey until the driver has worked out whether it drives, steers or brakes. Speed stays at a walk until the brake is proven, then the test stops get faster." src="docs/img/wires-light.svg" width="100%">
 </picture>
@@ -66,6 +68,8 @@ These towns come from the generator it was developed on. The final exam is diffe
 ## It cannot cheat
 
 <picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/img/wall-phone-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/img/wall-phone-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/wall-dark.svg">
   <img alt="The world sends raw signals to the driver. The driver sends three numbers to the safety core. The safety core decides what reaches the car." src="docs/img/wall-light.svg" width="100%">
 </picture>
@@ -95,7 +99,7 @@ Needs Rust and Python. No packages, no network.
 cargo build --release --offline -p hh-bench
 
 # one run, in detail: what it believed next to what was true
-target/release/hh-bench trace --seed <!--n:run.seed-->215<!--/n--> --cars 10 --parked 0.4 --last 20
+target/release/hh-bench trace --seed 215 --cars 10 --parked 0.4 --last 20
 
 # many runs, one line of JSON each
 target/release/hh-bench batch --from 200 --runs 20 --cars 10 --parked 0.4
