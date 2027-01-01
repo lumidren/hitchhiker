@@ -11,6 +11,23 @@ The picture above is a real run, drawn from its log. Orange is the car being met
 
 > **Simulation only. Never for public roads.** It has no camera and recognises no objects. Level 1 of 3 is in progress. Read [the limits](#limits).
 
+## Why it exists
+
+Most self-driving systems are built around a car somebody has already measured. How it steers, how it stops, where each sensor sits. Move that driver to another car and much of this has to be measured or trained again.
+
+Cars do not hold still either. Hitch a trailer, load the back, burst a tyre, knock a sensor, and the measurements are wrong.
+
+So this project asks a simple question. **How much can a driver find out on its own, and does it know when that is not enough?**
+
+## What you get
+
+- **A driver that learns the car itself.** It finds the steering, the drive and the brake, measures them, and drives. Or it refuses, and says why.
+- **A world built to catch it out.** A repeatable simulator with towns, traffic, late brakes and noisy sensors. The same seed builds the same town again.
+- **A small safety core.** Separate code that holds the speed down to what the brakes have proven. The clever part cannot switch it off.
+- **Results you can check.** Every run behind this page is kept, the crashes too. Every result comes from a file in this repo.
+
+It is made for learning and research: unknown vehicles, small robots, and one day a 1:10 scale car. Still to come are [a live demo and more](#what-works-today).
+
 ## It starts with three wires
 
 One steers. One drives. One brakes. It is not told which, or which way round, or how late they answer.
