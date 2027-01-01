@@ -91,7 +91,7 @@ Force is not measured anywhere, so mass and actuator strength cannot be separate
 
 ## D18. A road user is a balance of evidence, not a one-time verdict
 
-The old rule asked for one proof and then believed it, or never found the proof and drew a moving car as a wall. Now every scan adds to a balance or takes from it: radar that sees motion, empty ground behind it, solid ground ahead of it, a speed nobody drives at, less distance covered than the speed claims. On the same 24 development runs, moving phantoms fell from 6430 to 1196 sightings and missed road users from 26 % to 13 %. The weights were set by hand on development worlds.
+The old rule asked for one proof and then believed it, or never found the proof and drew a moving car as a wall. Now every scan adds to a balance or takes from it: radar that sees motion, empty ground behind it, solid ground ahead of it, a speed nobody drives at, less distance covered than the speed claims. Measured with `hh-bench belief` on seeds 0 to 23, the rule before this change against the driver with D18 to D22: sightings of moving things that were not there fell from 4517 to 1385, and the share of moving road users within 25 m and in view that were missed fell from 23 % to 10 %. The driver takes other ways through the town in the two cases, so the scenes are not identical. The weights were set by hand on development worlds.
 
 ## D19. Other drivers stay as inattentive as they are
 
