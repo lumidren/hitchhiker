@@ -4,19 +4,17 @@ Exact state, so another session can pick up. Update this file with every milesto
 
 ## Where things are
 
-- Repo: `C:\Users\mgoma\Desktop\Security Assignments\hitchhiker`
 - Remote: `https://github.com/lumidren/hitchhiker` (private), branch `main`
 - Sealed seed: `.sealed/seed.hex` (git-ignored, never print it, never run on it before the final opening). Fingerprint in `docs/sealed/COMMITMENT.md`.
-- Choices made without asking: `docs/decisions.md`
+- Design choices and their reasons: `docs/decisions.md`
 
-## Rules of this build (from the brief)
+## How to work on it
 
-- No installs. `cargo --offline -j 2`, Node, git, `py -3.12`. No gh, KiCad, ARM toolchain, WASM target, ML frameworks, Docker.
-- One heavy job at a time, under 2 GB RAM. Long jobs resumable. Use `bash scripts/heavy.sh <command>`.
-- Commit as lumidren, small commits, no co-author trailer. Push after each milestone.
+- No dependencies. Rust std, plain JavaScript, Python std. `py -3.12` on Windows, `python3` elsewhere.
+- One heavy job at a time, under 2 GB RAM: `bash scripts/heavy.sh <command>`. Batches resume from their output file, so delete `out/NAME.jsonl` to start one again.
 - Every README number comes from a file a command wrote. Simulated data is labelled.
 - If an ability does not work, reduce the claim.
-- Edit source files with the editor tools or a Python script that asserts each replacement, never with a shell heredoc that contains backslashes.
+- Never run the driver on a world of the sealed generator before the one final opening.
 
 ## Crates
 
@@ -25,36 +23,64 @@ Exact state, so another session can pick up. Update this file with every milesto
 | `hh-link` | done. Wire types, 1 test. |
 | `hh-world` | Level 1 scope done, 36 tests. Vehicle physics, development town generator with the yard, traffic (cars only), lidar, radar with wall echoes, wheel, motion, sound. No pedestrians, cyclists, trailers, sealed generator yet. |
 | `hh-safety` | done, 17 tests incl. exhaustive gate, ceiling grid, 48 wirings, 2 million fault histories. |
-| `hh-driver` | first contact done (`contact.rs`), senses, odometry, knowledge, wheel-scale watch. **No driving after first contact yet.** |
-| `hh-rig` | loop of world + driver + safety core. Test `first_contact_on_ordinary_cars` (set `HH_CARS=60` for the big batch). `trace_first_contact` is an ignored test that prints a per-second trace: `HH_SEED=18 HH_FROM=100 cargo test --offline -j 2 -p hh-rig trace_first_contact -- --ignored --nocapture`. |
-| `hh-bench`, `hh-app` | placeholders. |
+| `hh-driver` | first contact (`contact.rs`), grid, route, futures engine, tracker, hidden traffic, backing up, control. 53 tests. |
+| `hh-rig` | loop of world + driver + safety core, whole runs (`run.rs`), blame for contacts (`blame.rs`, decision D12). |
+| `hh-bench` | `batch`, `trace` (one run in detail), `belief` (what is taken for a road user against the truth). |
+| `hh-app` | placeholder. |
 
 ## Measured so far (development worlds, not for the README yet)
 
-- First contact on 60 random ordinary cars, Level 1 (sensor mounts told): 58 ready, 2 refused wrongly, 0 contacts. Median learning time 252 s. Tightest-turn curvature within 10 % of the truth for 55 of 58.
+First contact, 60 ordinary cars, mounts told: 58 ready, 2 refused wrongly, 0 contacts. Median 252 s.
+
+Whole runs with 10 cars and parked cars, seeds 200 to 339, same seeds each time:
+
+| Version | Arrived | Contact | Left town | Stuck | Timeout | Refused | Hard brakes per km |
+|---|---|---|---|---|---|---|---|
+| evidence weighed per scan (D18) | 119 | 7 | 5 | 1 | 1 | 7 | 29.2 |
+| + the wrong way costs more (D20) | 119 | 6 | 4 | 2 | 2 | 7 | 28.9 |
+| + radar may start a track (D21) | 115 | 4 | 7 | 2 | 5 | 7 | 29.6 |
+| + no stopping in another's lane (D22) | 114 | 5 | 6 | 2 | 6 | 7 | 37.0 |
+
+Differences of a few runs in 140 are within chance. No claim that the last two rows have fewer contacts. What did change: the fastest contact fell from 11.6 to 6.3 m/s, and braking became more frequent.
+
+With D18 alone: empty streets, seeds 0 to 59: 55 arrived, 1 left, 1 timeout, 3 refused. Seeds 1000 to 1139 with traffic: 114 arrived, 7 contacts.
+
+Results differ slightly between Windows and Linux for the same seed. The cause has not been looked into.
 
 ## Status
 
 | Step | State |
 |---|---|
-| Sealed seed fingerprint committed | done |
-| README first, planned parts marked | done |
-| Private GitHub repo, first push | done |
-| Decision log | D1 to D17 |
-| Identifiability study (analysis) | done, numbers section pending |
-| Prior art | done (`docs/prior-art.md`, written by a research agent, reviewed) |
-| Level 1: first contact | done |
-| Level 1: driving in town (grid, route, futures engine, control) | **next** |
-| Level 1: scoring in the rig, bench, app, docs, push | pending |
-| Level 2 | not started |
-| Level 3 | not started |
+| Sealed seed fingerprint, decision log, prior art, identifiability analysis | done |
+| Level 1: first contact, driving in town | works, with the failures listed below |
+| Level 1: scoring of contacts | done; no test of its own yet |
+| Level 1: comparison drivers, confidence intervals, app, `check.sh`, README numbers | pending |
+| `docs/budget.md`, `docs/safety-core.md` | referred to, **not written** |
+| Level 2, Level 3 | not started |
 
-## Next actions
+## Open failures, worst first
 
-1. `hh-driver`: local grid from echoes, route from free space toward the destination bearing, futures engine with the operation budget, low-level control. Hand over from `Contact` when it is done.
-2. `hh-rig`: run to arrival, contact, refusal or timeout; scoring; comparison drivers.
-3. `hh-bench` and `hh-app`.
-4. `scripts/check.sh`, README numbers from files, push Level 1.
+1. Contacts with traffic, about 4 in 100 runs, nearly all avoidable by D12. Seeds 235, 249, 254, 259, 319.
+2. It leaves the town on the wrong side. Seeds 207, 217, 275, 310, 327, 336.
+3. Stuck or out of time in front of a closed way. Seeds 216, 220, 244, 245, 266, 273, 288, 311.
+4. Cars refused that could have been learned. Mostly "not enough clear space" and "brake not confirmed".
+5. Things that stand still taken for road users. See `hh-bench belief`.
+
+## Plan
+
+**Rest of Level 1.** Work through the failures above. A blame test with a staged contact. Comparison drivers: tuned for another car, given the true car, blind to hidden space, always assuming the worst. Confidence intervals. Tests that no preset and no map exist in driving code. The app end to end. `scripts/check.sh` with `--fast`. The two missing documents. README numbers filled by a script.
+
+**Level 2.** Unknown sensor positions. People and cyclists. Changes while driving: trailer, load, burst tyre, ice, another vehicle. Loss of sensors. A map of everything the sensors cannot see, in which silence never counts as empty. What sound and radar are each worth.
+
+**Level 3.** Extreme vehicles and trailers. The sealed generator in its own module, tried with other seeds only and only for well-formed worlds, and the tool that opens it once. A board for a 1:10 scale car with its wiring plan and parts list.
+
+**Last.** The one sealed run.
+
+## Commands
+
+- `bash scripts/dev.sh NAME --from 200 --runs 140 --cars 10 --parked 0.4` tests the driver, runs a batch and lists failures first.
+- `bash scripts/belief.sh --from 200 --runs 24` tests the driver and compares belief with truth.
+- `hh-bench trace --seed N --cars 10 --parked 0.4 --last S --every TICKS` shows the end of one run.
 
 ## Design notes worth keeping
 

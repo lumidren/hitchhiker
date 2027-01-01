@@ -88,3 +88,23 @@ The board belongs to Level 3 and its files are committed in Level 3. Reading dat
 ## D17. It never learns the weight in kilograms
 
 Force is not measured anywhere, so mass and actuator strength cannot be separated. HITCHHIKER learns what each channel does (acceleration per unit command) and notices when that changes. The ratio between before and after a load is observable. The kilograms are not. Details in `docs/identifiability.md`.
+
+## D18. A road user is a balance of evidence, not a one-time verdict
+
+The old rule asked for one proof and then believed it, or never found the proof and drew a moving car as a wall. Now every scan adds to a balance or takes from it: radar that sees motion, empty ground behind it, solid ground ahead of it, a speed nobody drives at, less distance covered than the speed claims. On the same 24 development runs, moving phantoms fell from 6430 to 1196 sightings and missed road users from 26 % to 13 %. The weights were set by hand on development worlds.
+
+## D19. Other drivers stay as inattentive as they are
+
+Most contacts involve a simulated driver who needs more than a second to react. 15 % of them do. Making them quicker would remove contacts without improving the driving, so the traffic is left alone.
+
+## D20. The wrong way costs more the further it goes
+
+Going back past the start by more than 35 m now counts against a goal. Less than that may be needed to get round a block. The effect measured so far is within chance.
+
+## D21. The radar may start a track by itself
+
+A lidar echo counts as moving only where the ground was seen empty before. Beyond about 30 m hardly any beam shows the ground, so an oncoming car was ignored until late. A moving radar echo now vouches for the lidar echoes around it, or stands in for them. Its bearing is poor, so a track known from radar alone gets its speed from the range rate and hardly any from its position.
+
+## D22. Stopping is only safe where nobody is about to drive
+
+The check for a safe stop ended when the car stood still, so stopping across another driver's lane passed. It now watches the place where the car would stand for three more seconds. If the car is in the way already, stopping further on is not held against it. The price is more braking: 37 hard brakes per km instead of 30.
