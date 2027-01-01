@@ -23,9 +23,9 @@ Exact state, so another session can pick up. Update this file with every milesto
 | `hh-link` | done. Wire types, 1 test. |
 | `hh-world` | Level 1 scope done, 36 tests. Vehicle physics, development town generator with the yard, traffic (cars only), lidar, radar with wall echoes, wheel, motion, sound. No pedestrians, cyclists, trailers, sealed generator yet. |
 | `hh-safety` | done, 17 tests incl. exhaustive gate, ceiling grid, 48 wirings, 2 million fault histories. |
-| `hh-driver` | first contact (`contact.rs`), grid, route, futures engine, tracker, hidden traffic, backing up, control. 53 tests. |
+| `hh-driver` | first contact (`contact.rs`), grid, route, futures engine, tracker, what counts as a road user (`belief.rs`, fitted weights in `belief_weights.txt`), hidden traffic, backing up, control. 53 tests. |
 | `hh-rig` | loop of world + driver + safety core, whole runs (`run.rs`), blame for contacts (`blame.rs`, decision D12). |
-| `hh-bench` | `batch`, `trace` (one run in detail), `belief` (what is taken for a road user against the truth). |
+| `hh-bench` | `batch`, `trace` (one run in detail), `belief` (what is taken for a road user against the truth; `--dump 1` writes examples), `fit` (weights from those examples), `record` (one run for drawing). |
 | `hh-app` | placeholder. |
 
 ## Measured so far (development worlds, not for the README yet)
@@ -42,6 +42,16 @@ Whole runs with 10 cars and parked cars, seeds 200 to 339, same seeds each time:
 | + no stopping in another's lane (D22) | 114 | 5 | 6 | 2 | 6 | 7 | 37.0 |
 
 Differences of a few runs in 140 are within chance. No claim that the last two rows have fewer contacts. What did change: the fastest contact fell from 11.6 to 6.3 m/s, and braking became more frequent.
+
+Two sets of towns, seeds 200 to 339 and 1000 to 1139, 280 runs with traffic for each version, on Linux:
+
+| Version | Arrived | Contact | Left town | Stuck | Timeout | Refused |
+|---|---|---|---|---|---|---|
+| D18 to D22, weights set by hand | 225 | 13 | 15 | 3 | 14 | 10 |
+| **weights fitted to examples (D24), in the repo** | **231** | **8** | **9** | **5** | **17** | **10** |
+| + unsure things on a collision course given way to (D25) | 220 | 13 | 14 | 2 | 21 | 10 |
+
+13 against 8 contacts may still be chance. The gain in telling cars from walls is not: see D24. `docs/results/` holds the runs of the version in the repo: these 280, and 140 on empty streets (123 arrived, no contacts). The file before it, made on Windows with the version before D24, had 129 arrivals on the same empty streets. Driver and computer both changed, so the cause is open.
 
 With D18 alone: empty streets, seeds 0 to 59: 55 arrived, 1 left, 1 timeout, 3 refused. Seeds 1000 to 1139 with traffic: 114 arrived, 7 contacts.
 
@@ -60,12 +70,12 @@ Results differ slightly between Windows and Linux for the same seed. The cause h
 
 ## Open failures, worst first
 
-1. Contacts with traffic, about 4 in 100 runs, nearly all avoidable by D12. Seeds 235, 249, 254, 259, 319.
-2. It leaves the town on the wrong side. Seeds 207, 217, 275, 310, 327, 336.
-3. Stuck or out of time in front of a closed way. Seeds 216, 220, 244, 245, 266, 273, 288, 311.
+1. Contacts with traffic, about 3 in 100 runs, all avoidable by D12. Seeds 200, 243, 1045, 1064, 1072, 1096, 1122, 1139. In most of them a car comes from the side or from behind, where there is no radar, its speed is measured correctly for about a second, and it is believed too late. Its echoes are also handed from one track to another on the way, which starts the count again: look at the matching in `tracks.rs` next. In 200 and 1045 it backs into something that stands.
+2. It leaves the town on the wrong side. Seeds 207, 216, 225, 273, 275, 339, 1023, 1034, 1047.
+3. Stuck or out of time in front of a closed way, the most common failure now. Seeds 235, 236, 244, 271, 288, 322, 329, 332 and a dozen from 1010 on.
 4. Cars refused that could have been learned. Mostly "not enough clear space" and "brake not confirmed".
 5. Things that stand still taken for road users. See `hh-bench belief`.
-6. The operation budget is overshot now and then: 603,304 of 600,000 at worst in `docs/results/`. Something spends without asking `Ops::can` first.
+6. The operation budget is overshot now and then: 603,721 of 600,000 at worst in `docs/results/`. Something spends without asking `Ops::can` first.
 
 ## Plan
 
@@ -81,7 +91,8 @@ Results differ slightly between Windows and Linux for the same seed. The cause h
 
 - `bash scripts/dev.sh NAME --from 200 --runs 140 --cars 10 --parked 0.4` tests the driver, runs a batch and lists failures first.
 - `bash scripts/belief.sh --from 200 --runs 24` tests the driver and compares belief with truth.
-- README figures and numbers: `hh-bench record --seed 215 --cars 10 --parked 0.4 --out docs/results/run.json`, the two batches `docs/results/traffic.jsonl` (`--from 200 --runs 140 --cars 10 --parked 0.4`) and `empty.jsonl` (the same without cars), then `py -3.12 scripts/figures.py` and `py -3.12 scripts/fill_numbers.py`. Delete a batch file before running it again after a change to the driver.
+- README figures and numbers: `hh-bench record --seed 215 --cars 10 --parked 0.4 --out docs/results/run.json`, the batches `docs/results/traffic.jsonl` (`--cars 10 --parked 0.4`, once with `--from 200 --runs 140` and once with `--from 1000 --runs 140`, both into the same file) and `empty.jsonl` (`--from 200 --runs 140`), then `py -3.12 scripts/figures.py` and `py -3.12 scripts/fill_numbers.py`. Delete a batch file before running it again after a change to the driver.
+- New weights for what counts as a road user: `hh-bench belief --dump 1 --from 400 --runs 64 --cars 12 --parked 0.4 > out/dump.txt`, then `hh-bench fit --in out/dump.txt --out crates/hh-driver/src/belief_weights.txt`. Use towns that no result is published from.
 - `hh-bench trace --seed N --cars 10 --parked 0.4 --last S --every TICKS` shows the end of one run.
 
 ## Design notes worth keeping

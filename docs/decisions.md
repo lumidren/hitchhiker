@@ -112,3 +112,17 @@ The check for a safe stop ended when the car stood still, so stopping across ano
 ## D23. The repository is public
 
 The brief asked for a private repository. It was public on GitHub, and on 2027-01-01 the owner chose to keep it that way. The seed for the sealed worlds stays out of git: only its commitment in `docs/sealed/COMMITMENT.md` is published.
+
+## D24. What tells a road user from a wall is fitted, not set by hand
+
+The weights of D18 were guesses. One of them was wrong in a way that caused contacts: "something stands behind it" looked two or three metres back, which is the tail of the same car. Correcting it by hand gave three times as many phantoms. So the tracker now writes down 17 facts about everything it follows, the simulator adds whether it was a road user, and `hh-bench fit` fits a logistic regression over all pairs of those facts.
+
+Two rounds of examples: 64 towns driven with the old weights, 72 with the first fitted ones, because believing other things leads to other scenes. Towns 400 to 571, 167,434 examples, a quarter of the towns kept out to judge. No published result comes from those towns.
+
+On the towns kept out, the drivers that made the examples found 83 % of the real ones and 15 % of what they believed was not there. The fitted weights find 85 % with 7 % not there. In the driver itself, on seeds 200 to 223, moving things that were not there fell from 31 % to 10 % of what it believed. Missed cars stayed at 12 %.
+
+The weights describe what other cars look like to lidar and radar in this simulator. They hold nothing about the car the driver sits in and nothing about any place.
+
+## D25. Tried and dropped: giving way to what it is not sure of
+
+Idea: something with one chance in ten of being a car, on its way here, is given way to. Together with a wider margin behind the tail when backing up. On 280 runs there were 13 contacts instead of 8 and 11 fewer arrivals, and five of the six contacts it was meant for still happened. Neither change is in the driver.
