@@ -66,7 +66,7 @@ pub struct RunResult {
 }
 
 /// The kind of a reason, for counting.
-fn kind(r: &Reason) -> &'static str {
+pub fn kind(r: &Reason) -> &'static str {
     match r {
         Reason::Cruise => "cruise",
         Reason::Accelerate => "accelerate",

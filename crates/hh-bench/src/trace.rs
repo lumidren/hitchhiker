@@ -7,7 +7,7 @@ use hh_rig::Rig;
 use hh_world::geom::{wrap, V2};
 
 /// Turns points of the driver's own frame into town coordinates, using the true pose.
-fn to_town(r: &Rig) -> impl Fn(dm::V2) -> V2 {
+pub fn to_town(r: &Rig) -> impl Fn(dm::V2) -> V2 {
     let o = r.driver.odo.pose;
     let base = r.world.vehicle.rear_axle();
     let rot = wrap(r.world.vehicle.psi - o.th as f64);

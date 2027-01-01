@@ -4,12 +4,15 @@
 //!   hh-bench trace --seed N [--from S] [--to S] [--last S] [--every TICKS] [the same world options]
 //!   hh-bench belief --from 0 --runs 20 [the same world options]
 //!
-//! `belief` compares what the driver takes for road users with the ones that are there.
+//!   hh-bench record --seed N --out FILE [--at SECONDS] [the same world options]
+//!
+//! `record` writes one run for drawing. `belief` compares what the driver takes for road users with the ones that are there.
 //!
 //! With `--out`, one line of JSON is written per run as it finishes, and runs already in the file
 //! are not done again: a batch that was stopped carries on where it was.
 #![forbid(unsafe_code)]
 
+mod record;
 mod trace;
 
 use hh_rig::run::{run, RunSpec};
@@ -94,6 +97,7 @@ fn main() {
     let args = Args(argv.collect());
     let res = match cmd.as_str() {
         "batch" => batch(&args),
+        "record" => record::record(&args),
         "belief" => {
             trace::belief(&args);
             Ok(())
@@ -103,7 +107,7 @@ fn main() {
             Ok(())
         }
         _ => {
-            eprintln!("usage: hh-bench batch|trace|belief [options]");
+            eprintln!("usage: hh-bench batch|trace|belief|record [options]");
             std::process::exit(2);
         }
     };
