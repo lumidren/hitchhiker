@@ -53,7 +53,7 @@ Results differ slightly between Windows and Linux for the same seed. The cause h
 |---|---|
 | Sealed seed fingerprint, decision log, prior art, identifiability analysis | done |
 | Level 1: first contact, driving in town | works, with the failures listed below |
-| Level 1: scoring of contacts | done; no test of its own yet |
+| Level 1: scoring of contacts | done, tested with one staged contact per verdict except solid things |
 | Level 1: comparison drivers, confidence intervals, app, `check.sh`, README numbers | pending |
 | `docs/budget.md`, `docs/safety-core.md` | referred to, **not written** |
 | Level 2, Level 3 | not started |
@@ -68,7 +68,7 @@ Results differ slightly between Windows and Linux for the same seed. The cause h
 
 ## Plan
 
-**Rest of Level 1.** Work through the failures above. A blame test with a staged contact. Comparison drivers: tuned for another car, given the true car, blind to hidden space, always assuming the worst. Confidence intervals. Tests that no preset and no map exist in driving code. The app end to end. `scripts/check.sh` with `--fast`. The two missing documents. README numbers filled by a script.
+**Rest of Level 1.** Work through the failures above. Comparison drivers: tuned for another car, given the true car, blind to hidden space, always assuming the worst. Confidence intervals. Tests that no preset and no map exist in driving code. The app end to end. `scripts/check.sh` with `--fast`. The two missing documents. README numbers filled by a script.
 
 **Level 2.** Unknown sensor positions. People and cyclists. Changes while driving: trailer, load, burst tyre, ice, another vehicle. Loss of sensors. A map of everything the sensors cannot see, in which silence never counts as empty. What sound and radar are each worth.
 

@@ -84,3 +84,85 @@ impl Tape {
         Blame::Avoidable
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hh_world::design::ordinary;
+    use hh_world::gen_dev::{town, DevOpts};
+    use hh_world::rng::Rng;
+    use hh_world::town::LaneKind;
+    use hh_world::world::WorldOpts;
+    use std::sync::Arc;
+
+    /// A car at `ego_v` in the middle of a long street and one other car `gap` metres ahead of its
+    /// rear axle in the same lane (behind it if negative) that never notices anybody.
+    fn staged(ego_v: f64, gap: f64, other_v: f64) -> World {
+        let town = Arc::new(town(3, DevOpts { parked: 0.0 }));
+        let mut w = World::new(town.clone(), ordinary(&mut Rng::new(5)), 3, WorldOpts { cars: 1, pushy: 0.0 });
+        let lane = (0..town.lanes.len()).filter(|i| town.lanes[*i].kind == LaneKind::Street).max_by(|a, b| town.lanes[*a].len().total_cmp(&town.lanes[*b].len())).unwrap();
+        let s = town.lanes[lane].len() * 0.45;
+        let (p, h) = town.lanes[lane].at(s);
+        (w.vehicle.pos, w.vehicle.psi, w.vehicle.vx) = (p, h, ego_v);
+        // The wheels turn with the road, or it would start with a skid.
+        w.vehicle.omega = [ego_v / w.vehicle.spec.wheel_radius; 4];
+        let a = &mut w.traffic.agents[0];
+        (a.lane, a.s, a.choice, a.speed, a.v0, a.reaction) = (lane, s + gap, None, other_v, other_v.max(0.01), 1e9);
+        (a.pos, a.heading) = town.lanes[lane].at(s + gap);
+        w
+    }
+
+    /// Lets it roll, hands off, until they touch. `at` is called before every step.
+    fn roll(mut w: World, mut at: impl FnMut(&mut World)) -> Blame {
+        let mut tape = Tape::default();
+        for _ in 0..400 {
+            at(&mut w);
+            w.step(&Command::REST, false);
+            tape.record(&w, &Command::REST);
+            if let Some(c) = w.contact {
+                assert!(matches!(c.what, Struck::Agent { .. }), "{c:?}");
+                return tape.blame(&w, &c);
+            }
+        }
+        panic!("they never touched");
+    }
+
+    #[test]
+    fn run_into_while_standing_is_not_its_fault() {
+        assert_eq!(roll(staged(0.0, -25.0, 8.0), |_| ()), Blame::HitWhileStanding);
+    }
+
+    #[test]
+    fn driving_into_a_car_in_plain_view_is_avoidable() {
+        assert_eq!(roll(staged(9.0, 40.0, 0.0), |_| ()), Blame::Avoidable);
+    }
+
+    #[test]
+    fn what_shows_up_too_close_to_stop_for_means_too_fast() {
+        // It is not in the world until the car is almost there, so nobody could have seen it.
+        let mut w = staged(9.0, 30.0, 0.0);
+        w.traffic.target_cars = 0;
+        let hidden = w.traffic.agents.pop().unwrap();
+        let mut hidden = Some(hidden);
+        let blame = roll(w, |w| {
+            if hidden.as_ref().is_some_and(|a| a.pos.dist(w.vehicle.footprint().c) < 7.5) {
+                w.traffic.agents.extend(hidden.take());
+            }
+        });
+        assert_eq!(blame, Blame::TooFastForBlindSpot);
+        assert!(blame.own());
+    }
+
+    #[test]
+    fn a_rule_broken_in_plain_view_at_the_last_moment_is_the_others() {
+        let blame = roll(staged(9.0, 30.0, 0.0), |w| {
+            let (c, now) = (w.vehicle.footprint().c, w.time);
+            let a = &mut w.traffic.agents[0];
+            if a.broke_rule_at.is_none() && a.pos.dist(c) < 7.5 {
+                a.broke_rule_at = Some(now);
+            }
+        });
+        assert_eq!(blame, Blame::Other);
+        assert!(!blame.own());
+    }
+}
