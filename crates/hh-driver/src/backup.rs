@@ -62,6 +62,23 @@ fn ahead(grid: &Grid, body: &Outline, pose: &Pose, curv_max: f32, toward: V2) ->
     best
 }
 
+/// How far back the way is still open along an arc, looking at most `far` metres, going by the
+/// exact points close by.
+pub fn open(near: &Near, pose: &Pose, body: &Outline, curv: f32, far: f32) -> f32 {
+    let mut q = *pose;
+    // It may be standing close to something already. Then it must not get any closer.
+    let need = 0.25f32.min(near.gaps(pose, body.front, body.rear, body.half, body.wheel).0 - 0.03);
+    let mut s = 0.0;
+    while s < far {
+        q = step(&q, curv, -0.25);
+        if near.gaps(&q, body.front, body.rear, body.half, body.wheel).0 < need {
+            return s;
+        }
+        s += 0.25;
+    }
+    f32::INFINITY
+}
+
 /// Looks for a way back that opens a way forward. `toward` is the direction the car wants to make
 /// progress in, `busy` the places of things that move.
 pub fn plan(grid: &Grid, near: &Near, pose: &Pose, body: &Outline, curv_max: f32, toward: V2, busy: &[V2]) -> Option<Plan> {

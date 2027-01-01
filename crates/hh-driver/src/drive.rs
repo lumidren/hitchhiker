@@ -245,11 +245,12 @@ impl Drive {
     }
 
     /// Backs up along a planned arc. Returns `None` once done.
-    fn back_up(&mut self, k: &Knowledge, o: &Odo) -> Option<Act> {
+    fn back_up(&mut self, k: &Knowledge, o: &Odo, body: &Outline) -> Option<Act> {
         let (p, from) = self.backing?;
         let gone = o.dist - from;
         let busy = self.tracker.movers().any(|t| t.p.dist(o.pose.p) < 7.0 && o.pose.inward(t.p).x < 1.0);
-        let left = p.dist - gone;
+        // Somebody may have pulled up behind since the plan was made.
+        let left = (p.dist - gone).min(backup::open(&self.near, &o.pose, body, p.curv, 3.0));
         // The brake takes a moment: stop asking for speed a little early.
         if left < o.v.abs() * (k.drive_dead + 0.2) || busy {
             if o.v.abs() < 0.15 {
@@ -276,7 +277,7 @@ impl Drive {
 
         if let Some((p, _)) = self.backing {
             self.note(tick, Reason::Backing(p.dist), o.v, 0.0, 0, 0);
-            if let Some(act) = self.back_up(k, o) {
+            if let Some(act) = self.back_up(k, o, &body) {
                 return act;
             }
         }
@@ -291,7 +292,13 @@ impl Drive {
         self.replan(k, o, &body, tick);
 
         // Standing with nothing moving in the way for a while: waiting will not help.
-        let waiting = matches!(self.decision.as_ref().map(|d| d.reason), Some(Reason::Yield { .. }) | Some(Reason::Hidden { .. })) && !self.route.is_empty();
+        let waiting = !self.route.is_empty()
+            && match self.decision.as_ref().map(|d| d.reason) {
+                // Giving way to something that stands itself leads nowhere.
+                Some(Reason::Yield { id, .. }) => self.tracker.movers().any(|t| t.id == id),
+                Some(Reason::Hidden { .. }) => true,
+                _ => false,
+            };
         if o.v.abs() < 0.2 && !waiting {
             self.jam += 1;
         } else if o.v > 0.6 {
@@ -319,7 +326,12 @@ impl Drive {
         // Decide ten times a second.
         if tick % 2 == 0 || self.decision.is_none() {
             let mut lim = self.limits(k, o, safety, told);
-            let mut movers: Vec<Mover> = self.tracker.movers().map(|t| Mover { id: t.id, p: t.p, v: t.v, hl: t.hl, hw: t.hw, hidden: false }).collect();
+            let mut movers: Vec<Mover> = self
+                .tracker
+                .users()
+                // One that stands keeps its outline: a hint of speed along the way it was going.
+                .map(|t| Mover { id: t.id, p: t.p, v: if t.moving() { t.v } else { t.dir * 0.21 }, hl: t.hl, hw: t.hw, hidden: false })
+                .collect();
             // Nearest first, so that a budget that runs short is spent on what matters.
             movers.sort_by(|a, b| a.p.dist(o.pose.p).total_cmp(&b.p.dist(o.pose.p)));
             movers.truncate(8);

@@ -48,6 +48,22 @@ fn line(r: &Rig) {
     );
 }
 
+/// The road user closest to the car: where it really is, and what the tracker makes of it.
+fn nearest(r: &Rig) {
+    let (p, psi) = (r.world.vehicle.footprint().c, r.world.vehicle.psi);
+    let Some(a) = r.world.traffic.agents.iter().min_by(|a, b| a.pos.dist(p).total_cmp(&b.pos.dist(p))) else { return };
+    let q = (a.pos - r.world.vehicle.rear_axle()).rot(-psi);
+    let o = &r.driver.odo.pose;
+    let here = o.outward(dm::v2(q.x as f32, q.y as f32));
+    let best = r.driver.drive.tracker.tracks.iter().min_by(|a, b| a.p.dist(here).total_cmp(&b.p.dist(here))).filter(|t| t.p.dist(here) < 4.0);
+    let believed = best.map_or("not followed".to_string(), |t| {
+        let u = t.v.rot(-o.th);
+        format!("track {} v ({:.1},{:.1}) r {:.1} age {} fast {} radar +{} -{} known {} seen {} ago", t.id, u.x, u.y, t.r, t.age, t.fast, t.doppler, t.still, t.known, r.world.tick - t.seen)
+    });
+    let v = hh_world::geom::V2::from_angle(a.heading - psi) * a.speed;
+    println!("    nearest: {:?} {} at ({:.1},{:.1}) v ({:.1},{:.1}) | {believed}", a.kind, a.id, q.x, q.y, v.x, v.y);
+}
+
 /// The echoes closest to the car's nose, and what the driver made of them.
 fn nose(r: &Rig) {
     let b = r.driver.know.body;
@@ -150,6 +166,9 @@ pub fn trace(a: &Args) {
         out = r.outcome(spec.limit);
         if r.world.time >= start && r.world.tick % every == 0 {
             line(&r);
+            if spec.cars > 0 {
+                nearest(&r);
+            }
             if a.text("--nose").is_some() {
                 nose(&r);
             }
@@ -159,4 +178,77 @@ pub fn trace(a: &Args) {
     println!("outcome {out:?}");
     detail(&r);
     picture(&r, a.num("--w", 45), a.num("--h", 24));
+}
+
+/// Room between a place and the nearest standing thing in the driver's grid.
+fn d_near(r: &Rig, p: dm::V2) -> f32 {
+    r.driver.drive.grid.clearance_thing(p)
+}
+
+/// Over whole runs: how many of the things taken for road users are real, on what evidence the
+/// others were believed, and how many real ones close by were missed.
+pub fn belief(a: &Args) {
+    use std::collections::{BTreeMap, BTreeSet};
+    let (from, runs): (u64, u64) = (a.num("--from", 0), a.num("--runs", 20));
+    let next = std::sync::atomic::AtomicU64::new(from);
+    let total = std::sync::Mutex::new(([0u64; 6], BTreeMap::<String, u64>::new()));
+    std::thread::scope(|s| {
+        for _ in 0..a.num("--threads", 4usize) {
+            s.spawn(|| loop {
+                let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if seed >= from + runs {
+                    break;
+                }
+                let spec = crate::spec(a, seed);
+                let mut r = spec.rig();
+                let mut n = [0u64; 6];
+                let mut why: BTreeMap<String, u64> = BTreeMap::new();
+                let mut counted = BTreeSet::new();
+                while r.outcome(spec.limit).is_none() && r.world.time < 600.0 + spec.limit {
+                    r.step();
+                    if r.driver.drove_from.is_none() || r.world.tick % 10 != 0 {
+                        continue;
+                    }
+                    let place = to_town(&r);
+                    let near = |p: V2| r.world.traffic.agents.iter().map(|g| g.pos.dist(p)).fold(f64::INFINITY, f64::min);
+                    for t in r.driver.drive.tracker.users() {
+                        let real = near(place(t.p)) < 4.5;
+                        let moving = t.moving();
+                        n[if real { 0 } else { 1 }] += moving as u64;
+                        n[if real { 2 } else { 3 }] += !moving as u64;
+                        if a.text("--list").is_some() && t.age > 4 && counted.insert(t.id + (real as u32) * 1_000_000) {
+                            let (e, q) = (r.driver.odo.pose, r.driver.odo.pose.inward(t.p));
+                            let (u, n) = (t.v.rot(-e.th), d_near(&r, t.p));
+                            println!("{} v {:.1} along {:.1} across {:.1} ego {:.1} turn {:.2} at {:.0},{:.0} r {:.1} hl {:.1} hw {:.1} age {} low {n:.1} radar {} {} trail {} {} score {:.1}", if real { "REAL" } else { "none" }, t.v.len(), u.x, u.y, r.driver.odo.v, r.driver.odo.w, q.x, q.y, t.r, t.hl, t.hw, t.age, t.doppler, t.still, t.trail_empty, t.trail_full, t.score);
+                        }
+                        if !real && counted.insert(t.id) {
+                            let e = if t.doppler >= 2 && t.doppler >= t.still { "radar" } else if t.trail_empty >= 3 { "empty trail" } else { "place seen empty" };
+                            *why.entry(format!("{e}, {}", if moving { "moving" } else { "standing" })).or_default() += 1;
+                        }
+                    }
+                    // Moving, within 25 m, and in plain view of the highest lidar.
+                    let me = r.world.vehicle.rear_axle();
+                    for g in r.world.traffic.agents.iter().filter(|g| g.speed > 1.5 && g.pos.dist(me) < 25.0) {
+                        let q = (g.pos - me).rot(-r.world.vehicle.psi);
+                        let here = r.driver.odo.pose.outward(dm::v2(q.x as f32, q.y as f32));
+                        if r.driver.drive.view.sees(here) {
+                            let known = r.driver.drive.tracker.users().any(|t| t.p.dist(here) < 4.5);
+                            n[if known { 4 } else { 5 }] += 1;
+                        }
+                    }
+                }
+                let mut t = total.lock().unwrap();
+                for i in 0..6 {
+                    t.0[i] += n[i];
+                }
+                for (k, v) in why {
+                    *t.1.entry(k).or_default() += v;
+                }
+            });
+        }
+    });
+    let (n, why) = total.into_inner().unwrap();
+    println!("taken for moving: {} real, {} not | taken for standing road users: {} real, {} not", n[0], n[1], n[2], n[3]);
+    println!("real, moving, in view within 25 m: {} known, {} missed ({:.0} %)", n[4], n[5], 100.0 * n[5] as f64 / (n[4] + n[5]).max(1) as f64);
+    println!("phantoms by what made them believed: {why:?}");
 }

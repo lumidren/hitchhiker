@@ -7,7 +7,7 @@
 use crate::grid::{Grid, Ground};
 use crate::math::*;
 use crate::sense::{Class, Echo};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A radar detection: where it seems to be, the direction it was seen in, and how fast it moves
 /// along that direction once the car's own motion is taken out. Zero is the standing world.
@@ -34,8 +34,17 @@ pub struct Track {
     /// Scans in a row in which it was clearly moving, and times the radar agreed.
     pub fast: u32,
     pub doppler: u32,
-    /// Times the radar saw something standing still where this was supposed to be moving.
+    /// Scans in which the radar saw something standing still where this was supposed to be moving,
+    /// and nothing that moves.
     pub still: u32,
+    /// Scans in which the way it came from was empty behind it, and in which something stood there.
+    pub trail_empty: u32,
+    pub trail_full: u32,
+    /// Balance of the evidence that this is a road user.
+    pub score: f32,
+    /// The way it was last seen going, and for how many scans it has been standing since.
+    pub dir: V2,
+    pub rest: u32,
     /// Once believed to be a road user, it stays one, also while it waits.
     pub known: bool,
     /// Where it was first seen, and whether that place has been seen empty since.
@@ -44,23 +53,49 @@ pub struct Track {
 }
 
 impl Track {
-    /// Followed long enough, and moved far enough, to be believed.
+    /// Weighs what the last scan says about whether this is a road user. `lead` is true if the place
+    /// it is moving into was known to be solid already.
     ///
-    /// A wall that comes into view bit by bit also seems to move: the newly seen end of it runs
-    /// along the wall as fast as the view opens up. Two things tell it from a road user. Its middle
-    /// never shifts by more than its own size. And it never leaves anything behind: where a real
-    /// mover was, there is nothing now.
-    fn convincing(&self) -> bool {
-        if self.still > self.doppler {
-            return false;
+    /// Things that stand still seem to move too. The end of a wall runs along it as the view opens
+    /// up, and the edge of a parked car slides as it is passed. What tells them from a road user: a
+    /// road user leaves nothing behind it, does not move into what is solid, keeps to speeds people
+    /// drive at, and covers the distance its speed claims. Every scan adds to the balance or takes
+    /// from it, so a wrong belief does not last.
+    fn weigh(&mut self, radar_moves: bool, radar_rests: bool, trail: Option<bool>, lead: bool, top: f32) {
+        if self.v.len() < 0.7 {
+            return;
         }
-        if self.doppler >= 2 && self.age >= 1 {
+        let gone = self.p.dist(self.born);
+        let shown = gone / (self.age.max(1) as f32 * 0.1);
+        let mut e = 0.0;
+        if radar_moves {
+            e += 1.2;
+        }
+        if radar_rests {
+            e -= 0.8;
+        }
+        match trail {
+            Some(true) => e -= 0.6,
+            Some(false) => e += 0.35,
+            None => {}
+        }
+        e += if lead { -0.7 } else { 0.15 };
+        if self.v.len() > 1.5 * top + 2.0 {
+            e -= 1.5;
+        }
+        if self.age >= 4 && shown < 0.4 * self.v.len() && !radar_moves {
+            e -= 0.5;
+        }
+        self.score = (self.score + e).clamp(-3.0, 4.0);
+    }
+
+    /// Enough evidence, and followed long enough and moved far enough for it to mean something.
+    fn convincing(&self) -> bool {
+        if self.doppler >= 2 && self.age >= 1 && self.score > 1.5 {
             return true;
         }
         let gone = self.p.dist(self.born);
-        // The speed claimed must be the speed shown: distance covered over the time followed.
-        let shown = gone / (self.age.max(1) as f32 * 0.1);
-        self.fast >= 3 && self.age >= 4 && self.vacated && gone > (1.1 * self.r).max(1.0) && shown > 0.4 * self.v.len()
+        self.fast >= 3 && self.age >= 4 && gone > (1.1 * self.r).max(1.0) && self.score + if self.vacated { 0.8 } else { 0.0 } > 1.4
     }
 
     pub fn moving(&self) -> bool {
@@ -74,6 +109,8 @@ pub struct Tracker {
     next: u32,
     /// Counted operations of the last update.
     pub ops: u32,
+    /// The speed limit, if one was told. Nobody drives much faster.
+    pub top: f32,
 }
 
 struct Blob {
@@ -86,6 +123,7 @@ impl Tracker {
     /// Takes in one scan. Call before the scan is added to the grid, so that the grid still shows
     /// what the ground looked like a moment ago. `dt` is the time since the previous scan.
     pub fn update(&mut self, echoes: &[Echo], radar: &[Doppler], pose: &Pose, grid: &Grid, tick: u32, dt: f32) {
+        let top = if self.top > 0.0 { self.top } else { 14.0 };
         let mut ops = 0u32;
         // Predict every track forward, and look at where each one started.
         for t in &mut self.tracks {
@@ -141,6 +179,11 @@ impl Tracker {
             }
         }
 
+        // Where anything stands in this scan, to look at what a track leaves behind.
+        let spot = |p: V2| ((p.x / 0.6).floor() as i32, (p.y / 0.6).floor() as i32);
+        let stands: BTreeSet<(i32, i32)> = echoes.iter().filter(|e| e.class == Class::Thing && e.p.len() < 50.0).map(|e| spot(pose.outward(e.p))).collect();
+        ops += echoes.len() as u32;
+
         // Match blobs to tracks, nearest first.
         let mut used = vec![false; blobs.len()];
         for t in &mut self.tracks {
@@ -161,22 +204,38 @@ impl Tracker {
             let gain = (0.9 / (t.age as f32 + 1.0)).max(0.25);
             t.p = t.p + res * 0.6;
             t.v = t.v + res * (gain / dt.max(0.05));
+            // One vote a scan. Next to a moving car there is often a wall that echoes too, several
+            // times over, so standing echoes only count when nothing there moves.
+            let (mut moves, mut rests) = (false, false);
             for d in radar {
                 ops += 6;
                 if d.speed.abs() > 1.0 {
                     if d.p.dist(b.p) < b.r + 1.8 {
                         t.v = t.v + d.u * (0.5 * (d.speed - t.v.dot(d.u)));
-                        t.doppler += 1;
+                        moves = true;
                     }
-                } else if t.v.dot(d.u).abs() > 2.0 && d.p.dist(b.p) < b.r + 0.6 {
-                    // The radar has an echo from this very place, and it stands still.
-                    t.still += 1;
+                } else if t.v.dot(d.u).abs() > 2.0 && d.p.dist(b.p) < b.r.min(1.5) + 0.4 {
+                    rests = true;
                 }
+            }
+            t.doppler += moves as u32;
+            t.still += (rests && !moves) as u32;
+            // Look back along the way it came.
+            let mut trail = None;
+            let way = t.p - t.born;
+            if way.len() > t.r + 2.2 {
+                let (x, y) = spot(t.p - way.norm() * (t.r + 1.6));
+                let full = (-1..=1).any(|i| (-1..=1).any(|j| stands.contains(&(x + i, y + j))));
+                trail = Some(full);
+                t.trail_full += full as u32;
+                t.trail_empty += !full as u32;
+                ops += 30;
             }
             // A blob that changes size is mostly showing a different side of itself.
             t.r = 0.7 * t.r + 0.3 * b.r;
             if t.v.len() > 1.0 {
                 let u = t.v.norm();
+                t.dir = u;
                 let n = u.perp();
                 let span = |a: V2| b.pts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p.dot(a)), hi.max(p.dot(a))));
                 let (l, w) = (span(u), span(n));
@@ -187,15 +246,24 @@ impl Tracker {
             t.age += 1;
             t.seen = tick;
             t.fast = if t.v.len() > 0.7 { t.fast + 1 } else { 0 };
+            let front = t.p + t.v.norm() * (t.r.min(2.5) + 0.4);
+            t.weigh(moves, rests && !moves, trail, grid.ground(front) == Ground::Blocked, top);
             t.known |= t.convincing();
-            if t.still > t.doppler + 2 {
+            // What has stood for two seconds is in the grid by now, as an obstacle like any other.
+            t.rest = if t.v.len() < 0.5 { t.rest + 1 } else { 0 };
+            if t.rest > 20 {
+                t.known = false;
+                (t.doppler, t.still, t.trail_empty, t.trail_full, t.score) = (0, 0, 0, 0, 0.0);
+                (t.born, t.vacated) = (t.p, false);
+            }
+            if t.score < -0.5 {
                 t.known = false;
             }
         }
         for (i, b) in blobs.iter().enumerate() {
             if !used[i] {
                 self.next += 1;
-                let mut t = Track { id: self.next, p: b.p, v: V2::ZERO, r: b.r, hl: b.r.min(2.5), hw: b.r.min(1.0), age: 0, seen: tick, fast: 0, doppler: 0, still: 0, known: false, born: b.p, vacated: false };
+                let mut t = Track { id: self.next, p: b.p, v: V2::ZERO, r: b.r, hl: b.r.min(2.5), hw: b.r.min(1.0), age: 0, seen: tick, fast: 0, doppler: 0, still: 0, trail_empty: 0, trail_full: 0, score: 0.0, dir: V2::ZERO, rest: 0, known: false, born: b.p, vacated: false };
                 if let Some(d) = radar.iter().find(|d| d.speed.abs() > 1.0 && d.p.dist(b.p) < b.r + 1.8) {
                     t.v = d.u * d.speed;
                     t.doppler = 1;
@@ -210,6 +278,11 @@ impl Tracker {
 
     pub fn movers(&self) -> impl Iterator<Item = &Track> {
         self.tracks.iter().filter(|t| t.moving())
+    }
+
+    /// Every road user being followed, also those that stand and wait.
+    pub fn users(&self) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().filter(|t| t.known && t.v.len() < 30.0)
     }
 
     /// True if a point belongs to something that is moving now.
@@ -266,6 +339,43 @@ mod tests {
             grid.measure();
             assert_eq!(tr.movers().count(), 0, "scan {k}: {:?}", tr.tracks);
         }
+    }
+
+    /// The place where it was first seen stays out of sight of every low beam, as it does behind
+    /// another car. What gives it away is that nothing stands behind it.
+    #[test]
+    fn a_mover_is_believed_without_a_look_at_where_it_started() {
+        let grid = {
+            let mut g = Grid::new(V2::ZERO);
+            g.take(&backdrop(), &Pose::default(), &[V2::ZERO], 998);
+            g.measure();
+            g
+        };
+        let mut tr = Tracker::default();
+        for k in 0..16u32 {
+            // The grid is never told anything new.
+            tr.update(&blob_at(v2(24.0 - 0.7 * k as f32, 3.0)), &[], &Pose::default(), &grid, 1000 + k * 2, 0.1);
+        }
+        assert_eq!(tr.movers().count(), 1, "{:?}", tr.tracks);
+    }
+
+    /// A wall beside a moving car echoes more often than the car does. That is no reason to doubt it.
+    #[test]
+    fn a_wall_next_to_it_does_not_outvote_a_moving_car() {
+        let mut grid = Grid::new(V2::ZERO);
+        let mut tr = Tracker::default();
+        for k in 0..12u32 {
+            let p = v2(24.0 - 1.0 * k as f32, 0.0);
+            let mut scan = if k < 2 { vec![] } else { blob_at(p) };
+            scan.extend(backdrop());
+            let wall = |y: f32| Doppler { p: p + v2(0.3, y), u: v2(1.0, 0.0), speed: 0.1 };
+            let mut radar = vec![wall(0.8), wall(1.0), wall(1.2), wall(-0.9)];
+            radar.push(Doppler { p, u: v2(1.0, 0.0), speed: -10.0 });
+            tr.update(&scan, &radar, &Pose::default(), &grid, 1000 + k * 2, 0.1);
+            grid.take(&scan, &Pose::default(), &[V2::ZERO], 1000 + k * 2);
+            grid.measure();
+        }
+        assert_eq!(tr.movers().count(), 1, "{:?}", tr.tracks);
     }
 
     #[test]

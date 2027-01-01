@@ -166,6 +166,7 @@ impl Driver {
 
         // The local picture is kept from the first moment, so that it is there when driving starts.
         if !self.contact.at_rest() {
+            self.drive.tracker.top = self.told.speed_limit;
             self.drive.see(&self.senses, &self.odo, frame, tick);
             if self.senses.new_scan && !self.contact.done() {
                 // First contact judges by echoes. Let it also have those the sensor has lost sight of.

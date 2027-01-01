@@ -2,6 +2,9 @@
 //!
 //!   hh-bench batch --from 0 --runs 100 [--cars N] [--pushy S] [--parked S] [--limit S] [--threads N] [--out FILE]
 //!   hh-bench trace --seed N [--from S] [--to S] [--last S] [--every TICKS] [the same world options]
+//!   hh-bench belief --from 0 --runs 20 [the same world options]
+//!
+//! `belief` compares what the driver takes for road users with the ones that are there.
 //!
 //! With `--out`, one line of JSON is written per run as it finishes, and runs already in the file
 //! are not done again: a batch that was stopped carries on where it was.
@@ -91,12 +94,16 @@ fn main() {
     let args = Args(argv.collect());
     let res = match cmd.as_str() {
         "batch" => batch(&args),
+        "belief" => {
+            trace::belief(&args);
+            Ok(())
+        }
         "trace" => {
             trace::trace(&args);
             Ok(())
         }
         _ => {
-            eprintln!("usage: hh-bench batch|trace [options]");
+            eprintln!("usage: hh-bench batch|trace|belief [options]");
             std::process::exit(2);
         }
     };
