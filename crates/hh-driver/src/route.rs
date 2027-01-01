@@ -330,7 +330,10 @@ pub fn plan(q: &Ask) -> Route {
     // How good a place is to be at, however one gets there.
     let place = |p: V2| -> f32 {
         let rel = p - q.line;
-        rel.dot(q.dest) - 0.6 * rel.cross(q.dest).abs() - (7.0 * q.crumbs.around(p)).min(60.0)
+        // The far side of where it set out is the wrong way. A little of it may be needed to get round
+        // a block. A lot of it leads out of the town.
+        let wrong = (-35.0 - rel.dot(q.dest)).max(0.0);
+        rel.dot(q.dest) - 1.5 * wrong - 0.6 * rel.cross(q.dest).abs() - (7.0 * q.crumbs.around(p)).min(60.0)
     };
     // Any way on is better than none, however far off the destination it lies.
     const EDGE: f32 = 1000.0;

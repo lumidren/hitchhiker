@@ -1,5 +1,6 @@
 //! One whole run, from meeting the car to the end, and what it is scored on.
 
+use crate::blame::{Blame, Tape};
 use crate::{Outcome, Rig};
 use hh_driver::futures::{Block, Reason};
 use hh_link::TICK_S;
@@ -60,6 +61,8 @@ pub struct RunResult {
     pub braked_for: BTreeMap<&'static str, u32>,
     /// The last reason given.
     pub why: String,
+    /// After a contact: whose it was.
+    pub blame: Option<Blame>,
 }
 
 /// The kind of a reason, for counting.
@@ -100,10 +103,12 @@ pub fn run(spec: &RunSpec) -> RunResult {
     let mut braked_for = BTreeMap::new();
     let mut began = false;
     let mut out = None;
+    let mut tape = Tape::default();
     // First contact has its own limit: ten minutes, then it counts as a timeout.
     let last = ((600.0 + spec.limit) / TICK_S as f64) as u32;
     while out.is_none() && r.world.tick < last {
         r.step();
+        tape.record(&r.world, &r.sent);
         out = r.outcome(spec.limit);
         if r.driver.drove_from.is_none() {
             if r.world.time > 600.0 {
@@ -125,7 +130,12 @@ pub fn run(spec: &RunSpec) -> RunResult {
             braking = hard || (braking && v.ax < -1.5);
         }
     }
+    let blame = match &out {
+        Some(Outcome::Contact(c)) => Some(tape.blame(&r.world, c)),
+        _ => None,
+    };
     RunResult {
+        blame,
         seed: spec.seed,
         outcome: out.unwrap_or(Outcome::Timeout),
         progress: r.world.progress(),
@@ -187,14 +197,15 @@ impl RunResult {
                     Struck::Agent { kind, .. } => format!("{kind:?}"),
                 };
                 format!(
-                    ",\"contact\":{{\"time\":{:.2},\"what\":{},\"moving\":{},\"ego_speed\":{:.2},\"other_speed\":{:.2},\"closing\":{:.2},\"zone\":\"{:?}\"}}",
+                    ",\"contact\":{{\"time\":{:.2},\"what\":{},\"moving\":{},\"ego_speed\":{:.2},\"other_speed\":{:.2},\"closing\":{:.2},\"zone\":\"{:?}\",\"blame\":\"{}\"}}",
                     c.time,
                     text(&what),
                     matches!(c.what, Struck::Agent { .. }),
                     c.ego_speed,
                     c.other_speed,
                     c.closing,
-                    c.zone
+                    c.zone,
+                    self.blame.map_or("", Blame::name)
                 )
             }
             Outcome::Refused(w) => format!(",\"refused\":{}", text(w)),

@@ -5,6 +5,7 @@
 //! world and the safety core never trusts the driver.
 #![forbid(unsafe_code)]
 
+pub mod blame;
 pub mod run;
 
 use hh_driver::Driver;

@@ -5,7 +5,7 @@ order = ["contact", "stuck", "left", "timeout", "refused", "arrived"]
 rows.sort(key=lambda r: (order.index(r["outcome"]), r["seed"]))
 for r in rows:
     c = r.get("contact")
-    extra = f"{c['what']} ego {c['ego_speed']} closing {c['closing']} {c['zone']}" if c else r.get("refused", r["why"])
+    extra = f"{c['what']} ego {c['ego_speed']} closing {c['closing']} {c['zone']} [{c.get('blame', '')}]" if c else r.get("refused", r["why"])
     print(f"{r['seed']:>5} {r['outcome']:<8} {r['progress']:>4.0f}/{r['goal']:<4.0f} learn {r['learn_s']:>3.0f}s drive {r['drive_s']:>4.0f}s {r['drive_m']:>5.0f}m top {r['top']:>4.1f}/{r['limit']:<4.1f} kerb {r['kerb_strikes']} cut {r['interventions']:>4} back {r['backups']} flip {r['flips']} hard {r['hard_brakes']:>2} | {extra}")
 arr = [r for r in rows if r["outcome"] == "arrived"]
 print(dict(collections.Counter(r["outcome"] for r in rows)))
