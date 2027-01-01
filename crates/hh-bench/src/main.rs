@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 mod record;
+mod fit;
 mod trace;
 
 use hh_rig::run::{run, RunSpec};
@@ -98,6 +99,7 @@ fn main() {
     let res = match cmd.as_str() {
         "batch" => batch(&args),
         "record" => record::record(&args),
+        "fit" => fit::run(&args).map_err(std::io::Error::other),
         "belief" => {
             trace::belief(&args);
             Ok(())
@@ -107,7 +109,7 @@ fn main() {
             Ok(())
         }
         _ => {
-            eprintln!("usage: hh-bench batch|trace|belief|record [options]");
+            eprintln!("usage: hh-bench batch|trace|belief|fit|record [options]");
             std::process::exit(2);
         }
     };

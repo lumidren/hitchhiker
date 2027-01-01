@@ -4,6 +4,7 @@
 //!
 //! No blob is ever told what it is. Size and speed are all there is to go on.
 
+use crate::belief;
 use crate::grid::{Grid, Ground};
 use crate::math::*;
 use crate::sense::{Class, Echo};
@@ -40,7 +41,14 @@ pub struct Track {
     /// Scans in which the way it came from was empty behind it, and in which something stood there.
     pub trail_empty: u32,
     pub trail_full: u32,
-    /// Balance of the evidence that this is a road user.
+    /// The same further back than any car is long.
+    pub far_empty: u32,
+    pub far_full: u32,
+    /// Scans in which it moved into what had long been solid.
+    pub leads: u32,
+    /// How far off the prediction it turns up, metres, smoothed.
+    pub jitter: f32,
+    /// Logarithm of the odds that this is a road user, as last weighed.
     pub score: f32,
     /// The way it was last seen going, and for how many scans it has been standing since.
     pub dir: V2,
@@ -48,54 +56,50 @@ pub struct Track {
     /// Once believed to be a road user, it stays one, also while it waits.
     pub known: bool,
     /// Where it was first seen, and whether that place has been seen empty since.
-    born: V2,
+    pub born: V2,
     vacated: bool,
 }
 
 impl Track {
-    /// Weighs what the last scan says about whether this is a road user. `lead` is true if the place
-    /// it is moving into was known to be solid already.
-    ///
-    /// Things that stand still seem to move too. The end of a wall runs along it as the view opens
-    /// up, and the edge of a parked car slides as it is passed. What tells them from a road user: a
-    /// road user leaves nothing behind it, does not move into what is solid, keeps to speeds people
-    /// drive at, and covers the distance its speed claims. Every scan adds to the balance or takes
-    /// from it, so a wrong belief does not last.
-    fn weigh(&mut self, radar_moves: bool, radar_rests: bool, trail: Option<bool>, lead: bool, top: f32) {
-        if self.v.len() < 0.7 {
-            return;
-        }
+    /// What is known about this track that may tell a road user from the rest.
+    pub fn features(&self, top: f32, from: V2) -> [f32; FEATURES] {
+        let age = self.age as f32;
         let gone = self.p.dist(self.born);
-        let shown = gone / (self.age.max(1) as f32 * 0.1);
-        let mut e = 0.0;
-        if radar_moves {
-            e += 1.2;
-        }
-        if radar_rests {
-            e -= 0.8;
-        }
-        match trail {
-            Some(true) => e -= 0.6,
-            Some(false) => e += 0.35,
-            None => {}
-        }
-        e += if lead { -0.7 } else { 0.15 };
-        if self.v.len() > 1.5 * top + 2.0 {
-            e -= 1.5;
-        }
-        if self.age >= 4 && shown < 0.4 * self.v.len() && !radar_moves {
-            e -= 0.5;
-        }
-        self.score = (self.score + e).clamp(-3.0, 4.0);
+        let v = self.v.len();
+        let share = |a: u32, b: u32| (a as f32 - b as f32) / (a + b + 2) as f32;
+        [
+            1.0,
+            (age / 10.0).min(3.0),
+            (1.0 + gone).ln(),
+            (gone / (age * 0.1 * v + 0.3)).min(1.2),
+            share(self.trail_empty, self.trail_full),
+            share(self.far_empty, self.far_full),
+            self.doppler as f32 / (age + 2.0),
+            (self.doppler as f32 / 5.0).min(1.0),
+            self.still as f32 / (age + 2.0),
+            self.vacated as u8 as f32,
+            self.leads as f32 / (age + 2.0),
+            (v / top - 1.0).clamp(0.0, 2.0),
+            (self.r / 5.0).min(1.0),
+            self.hw / 1.4,
+            (self.p.dist(from) / 40.0).min(1.2),
+            (v / top).min(1.5),
+            self.jitter.min(2.0),
+        ]
     }
 
-    /// Enough evidence, and followed long enough and moved far enough for it to mean something.
-    fn convincing(&self) -> bool {
-        if self.doppler >= 2 && self.age >= 1 && self.score > 1.5 {
-            return true;
+    /// Weighs all that is known about it. A wrong belief does not last, and a right one is not lost to
+    /// one bad scan: it takes more to drop a belief than not to take it up.
+    fn weigh(&mut self, top: f32, from: V2) {
+        if self.v.len() < 0.7 || self.age < 2 {
+            return;
         }
-        let gone = self.p.dist(self.born);
-        self.fast >= 3 && self.age >= 4 && gone > (1.1 * self.r).max(1.0) && self.score + if self.vacated { 0.8 } else { 0.0 } > 1.4
+        self.score = belief::score(&self.features(top, from));
+        if self.score > BELIEVE {
+            self.known = true;
+        } else if self.score < DOUBT {
+            self.known = false;
+        }
     }
 
     pub fn moving(&self) -> bool {
@@ -112,6 +116,16 @@ pub struct Tracker {
     /// The speed limit, if one was told. Nobody drives much faster.
     pub top: f32,
 }
+
+/// More than the length of a car, metres.
+const BEHIND: f32 = 5.0;
+
+/// How many numbers the verdict on a track rests on.
+pub const FEATURES: usize = 17;
+
+/// Odds, as logarithms, at which something is taken for a road user and at which no longer.
+const BELIEVE: f32 = 0.5;
+const DOUBT: f32 = -1.5;
 
 struct Blob {
     p: V2,
@@ -234,16 +248,21 @@ impl Tracker {
             t.doppler += moves as u32;
             t.still += (rests && !moves) as u32;
             // Look back along the way it came.
-            let mut trail = None;
             let way = t.p - t.born;
             if way.len() > t.r + 2.2 {
                 let (x, y) = spot(t.p - way.norm() * (t.r + 1.6));
                 let full = (-1..=1).any(|i| (-1..=1).any(|j| stands.contains(&(x + i, y + j))));
-                trail = Some(full);
                 t.trail_full += full as u32;
                 t.trail_empty += !full as u32;
+                if way.len() > t.r + BEHIND + 0.6 {
+                    let (x, y) = spot(t.p - way.norm() * (t.r + BEHIND));
+                    let full = (-1..=1).any(|i| (-1..=1).any(|j| stands.contains(&(x + i, y + j))));
+                    t.far_full += full as u32;
+                    t.far_empty += !full as u32;
+                }
                 ops += 30;
             }
+            t.jitter += 0.2 * (res.len() - t.jitter);
             // A blob that changes size is mostly showing a different side of itself.
             t.r = 0.7 * t.r + 0.3 * b.r;
             if t.v.len() > 1.0 {
@@ -260,8 +279,9 @@ impl Tracker {
             t.seen = tick;
             t.fast = if t.v.len() > 0.7 { t.fast + 1 } else { 0 };
             let front = t.p + t.v.norm() * (t.r.min(2.5) + 0.4);
-            t.weigh(moves, rests && !moves, trail, grid.ground(front) == Ground::Blocked, top);
-            t.known |= t.convincing();
+            t.leads += (grid.ground(front) == Ground::Blocked && grid.last_low(front) + 40 < tick) as u32;
+            t.weigh(top, pose.p);
+            ops += belief::OPS;
             // What has stood for two seconds is in the grid by now, as an obstacle like any other.
             t.rest = if t.v.len() < 0.5 { t.rest + 1 } else { 0 };
             if t.rest > 20 {
@@ -269,14 +289,11 @@ impl Tracker {
                 (t.doppler, t.still, t.trail_empty, t.trail_full, t.score) = (0, 0, 0, 0, 0.0);
                 (t.born, t.vacated) = (t.p, false);
             }
-            if t.score < -0.5 {
-                t.known = false;
-            }
         }
         for (i, b) in blobs.iter().enumerate() {
             if !used[i] {
                 self.next += 1;
-                let mut t = Track { id: self.next, p: b.p, v: V2::ZERO, r: b.r, hl: b.r.min(2.5), hw: b.r.min(1.0), age: 0, seen: tick, fast: 0, doppler: 0, still: 0, trail_empty: 0, trail_full: 0, score: 0.0, dir: V2::ZERO, rest: 0, known: false, born: b.p, vacated: false };
+                let mut t = Track { id: self.next, p: b.p, v: V2::ZERO, r: b.r, hl: b.r.min(2.5), hw: b.r.min(1.0), age: 0, seen: tick, fast: 0, doppler: 0, still: 0, trail_empty: 0, trail_full: 0, far_empty: 0, far_full: 0, leads: 0, jitter: 0.5, score: 0.0, dir: V2::ZERO, rest: 0, known: false, born: b.p, vacated: false };
                 if let Some(d) = radar.iter().find(|d| d.speed.abs() > 1.0 && d.p.dist(b.p) < b.r + 1.8) {
                     t.v = d.u * d.speed;
                     t.doppler = 1;

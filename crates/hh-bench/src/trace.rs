@@ -58,7 +58,7 @@ fn nearest(r: &Rig) {
     let best = r.driver.drive.tracker.tracks.iter().min_by(|a, b| a.p.dist(here).total_cmp(&b.p.dist(here))).filter(|t| t.p.dist(here) < 4.0);
     let believed = best.map_or("not followed".to_string(), |t| {
         let u = t.v.rot(-o.th);
-        format!("track {} v ({:.1},{:.1}) r {:.1} age {} fast {} radar +{} -{} known {} seen {} ago", t.id, u.x, u.y, t.r, t.age, t.fast, t.doppler, t.still, t.known, r.world.tick - t.seen)
+        format!("track {} v ({:.1},{:.1}) r {:.1} age {} fast {} radar +{} -{} known {} score {:.1} gone {:.1} seen {} ago", t.id, u.x, u.y, t.r, t.age, t.fast, t.doppler, t.still, t.known, t.score, t.p.dist(t.born), r.world.tick - t.seen)
     });
     let v = hh_world::geom::V2::from_angle(a.heading - psi) * a.speed;
     println!("    nearest: {:?} {} at ({:.1},{:.1}) v ({:.1},{:.1}) | {believed}", a.kind, a.id, q.x, q.y, v.x, v.y);
@@ -211,6 +211,25 @@ pub fn belief(a: &Args) {
                     }
                     let place = to_town(&r);
                     let near = |p: V2| r.world.traffic.agents.iter().map(|g| g.pos.dist(p)).fold(f64::INFINITY, f64::min);
+                    if a.text("--dump").is_some() {
+                        // One line per thing followed: what it is, whether it is believed, and what is known.
+                        for t in r.driver.drive.tracker.tracks.iter().filter(|t| t.age >= 2 && t.v.len() > 0.7 && t.seen + 2 > r.world.tick) {
+                            let p = place(t.p);
+                            let here = r.driver.odo.pose;
+                            if t.p.dist(here.p) > 42.0 {
+                                continue;
+                            }
+                            // Real: a road user is there and goes about that way.
+                            let turn = r.world.vehicle.psi - here.th as f64;
+                            let v = hh_world::geom::v2(t.v.x as f64, t.v.y as f64).rot(turn);
+                            let gap = |g: &hh_world::traffic::Agent| g.pos.dist(p);
+                            let g = r.world.traffic.agents.iter().min_by(|a, b| gap(a).total_cmp(&gap(b)));
+                            let real = g.is_some_and(|g| gap(g) < 4.0 && (g.velocity() - v).len() < 2.5 + 0.35 * g.speed);
+                            let close = g.is_some_and(|g| gap(g) < 4.0);
+                            let f: Vec<String> = t.features(r.driver.told.speed_limit, here.p).iter().map(|x| format!("{x:.3}")).collect();
+                            println!("D {seed} {} {} {} {:.1} {}", real as u8, close as u8, t.known as u8, t.score, f.join(" "));
+                        }
+                    }
                     for t in r.driver.drive.tracker.users() {
                         let real = near(place(t.p)) < 4.5;
                         let moving = t.moving();

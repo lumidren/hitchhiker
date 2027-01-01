@@ -6,6 +6,7 @@
 
 pub mod adapt;
 pub mod backup;
+pub mod belief;
 pub mod contact;
 pub mod drive;
 pub mod futures;
