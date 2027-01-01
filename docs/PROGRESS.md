@@ -65,6 +65,7 @@ Results differ slightly between Windows and Linux for the same seed. The cause h
 3. Stuck or out of time in front of a closed way. Seeds 216, 220, 244, 245, 266, 273, 288, 311.
 4. Cars refused that could have been learned. Mostly "not enough clear space" and "brake not confirmed".
 5. Things that stand still taken for road users. See `hh-bench belief`.
+6. The operation budget is overshot now and then: 603,304 of 600,000 at worst in `docs/results/`. Something spends without asking `Ops::can` first.
 
 ## Plan
 
@@ -80,6 +81,7 @@ Results differ slightly between Windows and Linux for the same seed. The cause h
 
 - `bash scripts/dev.sh NAME --from 200 --runs 140 --cars 10 --parked 0.4` tests the driver, runs a batch and lists failures first.
 - `bash scripts/belief.sh --from 200 --runs 24` tests the driver and compares belief with truth.
+- README figures and numbers: `hh-bench record --seed 215 --cars 10 --parked 0.4 --out docs/results/run.json`, the two batches `docs/results/traffic.jsonl` (`--from 200 --runs 140 --cars 10 --parked 0.4`) and `empty.jsonl` (the same without cars), then `py -3.12 scripts/figures.py` and `py -3.12 scripts/fill_numbers.py`. Delete a batch file before running it again after a change to the driver.
 - `hh-bench trace --seed N --cars 10 --parked 0.4 --last S --every TICKS` shows the end of one run.
 
 ## Design notes worth keeping

@@ -1,123 +1,121 @@
-# HITCHHIKER
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/img/hero-phone-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/img/hero-phone-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.svg">
+  <img alt="HITCHHIKER. Any car. No map. It figures it out. A recorded run seen from above: tangled loops in a walled yard while it meets the car, then one line across a town to the destination." src="docs/img/hero-light.svg" width="100%">
+</picture>
 
-**Any car. No map. It figures it out.**
+A self-driving brain that gets into a car it has never met. Nobody tells it which wire steers. Nobody tells it how hard the brake bites. It tries, carefully, until it knows. Then it drives across a town it has never seen.
 
-A self-driving brain that gets into a car it has never met. Nobody tells it the wheelbase, the weight, the brake strength, where the sensors sit, or which wire steers. It finds out. Then it drives through a town it has never seen.
+The picture above is a real run, drawn from its log. Orange is the car being met. Blue is the drive.
 
-> **Simulation only.** It does not recognise objects in real camera images. It is not for public roads. Read [the limits](#limits) before anything else.
+> **Simulation only. Never for public roads.** It has no camera and recognises no objects. Level 1 of 3 is in progress. Read [the limits](#limits).
 
-> **This README was written first.** Parts marked `PLANNED` are not built yet. Every number that appears here later is written by a script from a file a command produced.
+## It starts with three wires
 
----
+One steers. One drives. One brakes. It is not told which, or which way round, or how late they answer.
 
-## What it does
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/wires-dark.svg">
+  <img alt="The signals on three unlabelled wires during first contact. Each wire is grey until the driver has worked out whether it drives, steers or brakes. Speed stays at a walk until the brake is proven, then the test stops get faster." src="docs/img/wires-light.svg" width="100%">
+</picture>
 
-| | Ability | In one line | Status |
-|---|---|---|---|
-| 1 | **MEETS the car** | Small, safe movements reveal how it steers, accelerates and stops. | `PLANNED` |
-| 2 | **FINDS its own eyes** | Works out where each sensor is mounted and which way it points. | `PLANNED` |
-| 3 | **IMAGINES** | Tests many possible futures before each decision. | `PLANNED` |
-| 4 | **FEARS THE HIDDEN** | Treats every blind spot as somewhere a person could be. | `PLANNED` |
-| 5 | **ADAPTS** | Notices when the car or the road changes mid-drive. | `PLANNED` |
-| 6 | **SURVIVES** | Loses sensors one by one, gets more careful, stops when it no longer knows enough. | `PLANNED` |
+In this run it believed the tightest turn was <!--n:run.radius-->4.2<!--/n--> m in radius. The truth was <!--n:run.true_radius-->4.3<!--/n--> m. It never goes faster than a walk until a separate safety core has felt the brake work too.
 
-## What it is told
+**<!--n:meet.learned-->268<!--/n--> of <!--n:meet.runs-->280<!--/n--> cars learned.** About <!--n:meet.minutes-->4<!--/n--> minutes each. **<!--n:meet.contacts-->0<!--/n--> things touched** while learning. The rest it refused to drive, and said why.
 
-Four things. Nothing else.
+What can be learned from which movement, and what stays unknowable: [docs/identifiability.md](docs/identifiability.md).
 
-1. The type of each sensor stream ("this one is a lidar with 240 beams").
-2. A destination direction ("north-east").
-3. The speed limit.
-4. A rough maximum vehicle size, so the first movements are safe.
+## Then it imagines
 
-It gets raw signals and three unlabelled control channels. One of them steers. One drives. One brakes. It is not told which.
+Ten times a second it plays its own steering forward along a fan of paths, with the traffic moving too. Anything it might not be able to stop from is dropped. Only then does it care about getting there.
 
-There is no per-car preset and no stored map anywhere in the driving code. A test enforces that.
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/img/moment-phone-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/img/moment-phone-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/moment-dark.svg">
+  <img alt="One decision. On the left the true scene, with a car crossing ahead. On the right the lidar echoes the driver gets, the moving car it has picked out, and its fan of paths: one chosen, some kept, some dropped." src="docs/img/moment-light.svg" width="100%">
+</picture>
 
-## The demo `PLANNED`
+Every decision comes with its reason, in words. Each one has a budget of 600,000 counted operations, set for a small microcontroller. The busiest so far took <!--n:ops.peak-->603,304<!--/n-->: slightly over, and on the list to fix. Timing on a real chip has not been measured.
 
-A local web app. You design a strange vehicle: size, weight, steering, brakes, delays, tyres, and sensors stuck on at odd positions. You press **HIDE**. HITCHHIKER learns the car in an empty yard, then drives through a town it has never seen.
+## Every run, nothing hidden
 
-While it drives you can attach a trailer, load it, burst a tyre, ice the road, swap the whole vehicle, cover a sensor, or hide a child behind a parked van. **REVEAL** compares what it believes with the truth. All of it is computed live. Nothing is scripted.
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/img/outcomes-phone-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/img/outcomes-phone-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/outcomes-dark.svg">
+  <img alt="Each development run as one square, for empty streets and for streets with traffic and parked cars, coloured by outcome: arrived, refused, got lost or stuck, contact." src="docs/img/outcomes-light.svg" width="100%">
+</picture>
 
-## First contact
+| | Empty streets | Traffic and parked cars |
+|---|---:|---:|
+| Arrived | <!--n:empty.arrived-->129<!--/n--> of <!--n:empty.runs-->140<!--/n--> | <!--n:traffic.arrived-->114<!--/n--> of <!--n:traffic.runs-->140<!--/n--> |
+| 95% interval | <!--n:empty.interval-->86 to 96%<!--/n--> | <!--n:traffic.interval-->74 to 87%<!--/n--> |
+| Contacts | <!--n:empty.contacts-->0<!--/n--> | <!--n:traffic.contacts-->7<!--/n--> |
+| ...that it could have avoided | <!--n:empty.avoidable-->0<!--/n--> | <!--n:traffic.avoidable-->7<!--/n--> |
+| Fastest closing speed in a contact | – | <!--n:traffic.worst-->31<!--/n--> km/h |
+| Distance driven | <!--n:empty.km-->57<!--/n--> km | <!--n:traffic.km-->55<!--/n--> km |
+| Average speed when it arrives | <!--n:empty.speed-->16<!--/n--> km/h | <!--n:traffic.speed-->11<!--/n--> km/h |
+| Hard brakes per km | <!--n:empty.hard-->15<!--/n--> | <!--n:traffic.hard-->36<!--/n--> |
 
-It never skips a step.
+**The bad news first.** One contact every <!--n:traffic.km_per_contact-->8<!--/n--> km in traffic is far too many. "Could have avoided" is not a guess: each contact is replayed with the brakes on, and if stopping would have prevented it, it counts against the driver. It is also slow, and it brakes too hard too often. That is what is being worked on.
 
-1. **Standing still.** Check signals, noise, which way gravity points.
-2. **Tiny pulses at walking speed.** Find which channel steers, drives and brakes. Find direction, delay and limits. Prove the brake works before going any faster.
-3. **Gentle curves.** Learn turning behaviour and sensor positions. Some positions cannot be learned without turning, so it plans movements that reveal them.
-4. **Progressive braking.** Learn stopping distance and available grip, with uncertainty.
-5. **Unlock speed** only as certainty grows.
+These towns come from the generator it was developed on. The final exam is different: at least 1,000 sealed cars and towns from another generator, [committed to before the first algorithm was written](docs/sealed/COMMITMENT.md), opened once. It is still sealed.
 
-If it cannot learn enough, it refuses to drive and says why.
+## It cannot cheat
 
-What can be learned, from which movement, and what stays ambiguous forever: [docs/identifiability.md](docs/identifiability.md). Written before the algorithms.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/wall-dark.svg">
+  <img alt="The world sends raw signals to the driver. The driver sends three numbers to the safety core. The safety core decides what reaches the car." src="docs/img/wall-light.svg" width="100%">
+</picture>
 
-## Three levels
+The driver is a separate crate. Its only dependency is the format of the raw signals, so the truth is not something it can import. There is no car preset and no stored map in it.
 
-Each level is finished, tested, documented and pushed before the next one starts.
+The **safety core** is small, uses whole numbers only, and depends on nothing. It measures speed and braking itself, from the raw sensors. It caps speed at what has been proven and stops the car if the driver goes quiet. It cannot see obstacles, and does not pretend to.
 
-| Level | Scope | Status |
+## What works today
+
+| | | |
 |---|---|---|
-| **1** | Ordinary cars, known sensor positions, empty roads and simple traffic. Learns the car, drives, app works end to end. | `IN PROGRESS` |
-| **2** | Unknown sensor positions, hidden people, body changes, sensor loss, full traffic. | `PLANNED` |
-| **3** | Extreme vehicles and trailers, the board, the scale-car plan, the sealed final test. | `PLANNED` |
+| **MEETS the car** | Finds steering, drive and brake. Measures them. Or refuses. | ✅ works |
+| **IMAGINES** | Plays futures, keeps only those it can stop from. | ✅ works |
+| **FEARS THE HIDDEN** | Slows for cars that could come out of a blind side road. People are next. | 🟡 partly |
+| **FINDS its own eyes** | Works out where its sensors are mounted. Today it is told. | ⬜ Level 2 |
+| **ADAPTS** | A trailer, a load, a burst tyre, ice, another car. | ⬜ Level 2 |
+| **SURVIVES** | Loses sensors one by one, slows down, stops safely. | ⬜ Level 2 |
 
-## The opponent
+Also to come: the live demo where you design the car yourself, comparison drivers, extreme vehicles, a board for a 1:10 scale car, and the sealed exam.
 
-The world it drives in is written to be harder than the model in its head. `PLANNED`
+## Try it
 
-- Rust, seeded, repeatable.
-- Vehicle physics with different equations from the driver's own model: load transfer, tyre behaviour, trailers, delays, wear.
-- Raw lidar and radar returns, wheel, motion and sound signals, with errors and failures. No object lists.
-- Traffic, cyclists, pedestrians, parked vehicles, junctions, weather. Other road users sometimes break the rules.
-- The driver cannot read the true state and shares no code with the world. The crate structure enforces it. A test checks it.
+Needs Rust and Python. No packages, no network.
 
-## The sealed test
+```
+cargo build --release --offline -p hh-bench
 
-At least 1,000 vehicle and town combinations that development never touched. The seed's fingerprint was committed before the first algorithm: [docs/sealed/COMMITMENT.md](docs/sealed/COMMITMENT.md). It is opened once. Nothing is tuned on it.
+# one run, in detail: what it believed next to what was true
+target/release/hh-bench trace --seed <!--n:run.seed-->215<!--/n--> --cars 10 --parked 0.4 --last 20
 
-## Results `PLANNED`
+# many runs, one line of JSON each
+target/release/hh-bench batch --from 200 --runs 20 --cars 10 --parked 0.4
+```
 
-Nothing measured yet. This section will show, worst cases first:
-
-- Contacts per distance driven, impact speed, and whether another road user made the contact unavoidable.
-- Vehicles learned correctly, wrongly, or refused, and the learning distance needed.
-- Comparison with four other drivers: one tuned for a different car, one given the true car data, one without hidden-world reasoning, one that always assumes the worst.
-- Recovery time after a trailer, a load, a puncture, ice, or a vehicle swap.
-- Performance after losing each sensor, and successful safe stops.
-- Time lost and unnecessary braking. A car that never moves is not safe. It is useless.
-- What each major feature is worth when switched off.
-- Confidence intervals and a gallery of failures with causes.
-
-## The board `PLANNED`
-
-One board for a 1:10 scale car. Main processor module, separate safety microcontroller, motion sensor, ports for lidar, radar, microphones and wheel sensors, steering and motor outputs, and an emergency stop that cuts motor power without software.
-
-It is designed for a toy-sized car in a closed room. It has no way to connect to a full-size road vehicle, on purpose.
+Every figure on this page is drawn by [`scripts/figures.py`](scripts/figures.py) and every result is filled in by [`scripts/fill_numbers.py`](scripts/fill_numbers.py), both from [`docs/results/`](docs/results).
 
 ## Limits
 
 - **Simulation only.** No real car has been driven by this code.
-- **It does not recognise objects in real camera images.** It has no camera at all. It sees ranges, echoes, wheel ticks, motion and sound. It cannot read a sign, a traffic light or a lane marking. This is the biggest gap between this project and real self-driving.
+- **It does not recognise objects in camera images.** It has no camera. It cannot read a sign, a traffic light or a lane marking. This is the biggest gap to real self-driving.
 - **Never for use on public roads.**
-- The simulated world is simpler than the real one, even where it tries to be mean.
-- Next real step: a 1:10 car in a closed indoor area.
+- **It is still told where its sensors are.** That ends with Level 2.
+- There are no pedestrians or cyclists in the simulated towns yet.
+- The next real step is a 1:10 car in a closed room.
 
 ## Prior art
 
-Adapting a driving system to a new vehicle is active research. So is hearing or radar-sensing road users around corners, and planning around blind spots. None of that is new here. See [docs/prior-art.md](docs/prior-art.md) `PLANNED`.
+Adapting a driver to a new vehicle is active research. So is seeing around corners by radar or sound, and planning around blind spots. None of that is new here. What this project tries is all of it together, in one open place where it can be tested. [docs/prior-art.md](docs/prior-art.md) says who did what.
 
-What this project adds is the combination, in one open and testable place: blind self-discovery of the vehicle, finding the sensors, reasoning about the hidden world, and surviving sensor loss.
-
-## Run it `PLANNED`
-
-```
-scripts/check.sh          # verify everything locally
-scripts/check.sh --fast   # skip the long simulations
-```
-
-## Licence
+Design choices and their reasons are in [docs/decisions.md](docs/decisions.md).
 
 MIT. By lumidren.
